@@ -24,7 +24,9 @@ internal sealed class SqliteDispatchDatabase : IAsyncDisposable
 
     private SqliteDispatchDatabase()
     {
-        Options = new DbContextOptionsBuilder<HookwrightDbContext>().UseSqlite($"Data Source={_path}").Options;
+        Options = new DbContextOptionsBuilder<HookwrightDbContext>().UseSqlite($"Data Source={_path}")
+            .AddInterceptors(new BusyTimeout())
+            .Options;
     }
 
     public DbContextOptions<HookwrightDbContext> Options { get; }

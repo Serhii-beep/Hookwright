@@ -92,7 +92,8 @@ public sealed class DispatchFairnessTests
 
             Task run = pipeline.RunAsync(stopping.Token);
 
-            await UntilAsync(() => Volatile.Read(ref slowReceived) >= 2 * Options.MaxConcurrency, "the backlogs to be under way", token);
+            await UntilAsync(
+                () => Task.FromResult(Volatile.Read(ref slowReceived) >= 2 * Options.MaxConcurrency), "the backlogs to be under way", token);
             List<TimeSpan> waits = [];
 
             for (int i = 0; i < Trickle; i++)
@@ -105,6 +106,10 @@ public sealed class DispatchFairnessTests
                 await Task.Delay(BetweenEvents, token);
             }
 
+            await UntilAsync(
+                async () => await database.CountAsync(DeliveryState.Succeeded, fast.Id, token) == Trickle,
+                "the store to show what was published behind the backlogs as delivered",
+                token);
             int done = await database.CountAsync(DeliveryState.Succeeded, token) - Trickle;
 
             await stopping.CancelAsync();
@@ -117,10 +122,10 @@ public sealed class DispatchFairnessTests
                 $"at the median, with a request taking {SlowAnswer.TotalMilliseconds:F0} ms. {done} of the {Backlog} were done by then; " +
                 $"at most {peak.Max()} requests were in flight to one endpoint, and {deferred.Total} deliveries were deferred.");
 
-            waits[^1].ShouldBeLessThan(TimeSpan.FromSeconds(5));
+            waits[^1].ShouldBeLessThan(TimeSpan.FromSeconds(2));
             done.ShouldBeLessThan(Backlog / 4);
             peak.Max().ShouldBeLessThanOrEqualTo(Options.MaxConnectionsPerEndpoint);
-            (await database.CountAsync(DeliveryState.Succeeded, fast.Id, token)).ShouldBe(Trickle);
+            deferred.Total.ShouldBe(0);
             (await database.CountAsync(DeliveryState.InFlight, token)).ShouldBe(0);
         }
         finally
@@ -168,11 +173,11 @@ public sealed class DispatchFairnessTests
         }
     }
 
-    private static async Task UntilAsync(Func<bool> condition, string what, CancellationToken token)
+    private static async Task UntilAsync(Func<Task<bool>> condition, string what, CancellationToken token)
     {
         Stopwatch waited = Stopwatch.StartNew();
 
-        while (!condition())
+        while (!await condition())
         {
             if (waited.Elapsed > Patience)
             {
