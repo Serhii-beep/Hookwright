@@ -19,7 +19,8 @@ namespace Hookwright.Dispatch;
 /// channel. The retry policy is therefore called from many loops at once and has to cope. The
 /// default one does when it is given <see cref="Random.Shared"/>. Before a delivery is sent, its
 /// endpoint's circuit is asked: a delivery the circuit will not admit goes back to the queue for
-/// later, unattempted, and a delivery whose endpoint has been disabled is cancelled.
+/// later, unattempted, and a delivery whose endpoint has been disabled is cancelled. The circuit
+/// expects every delivery the claimer hands over, so one that will not ask is withdrawn.
 /// </remarks>
 public sealed class DeliveryWorker
 {
@@ -127,11 +128,13 @@ public sealed class DeliveryWorker
         ArgumentNullException.ThrowIfNull(claimed);
 
         DateTimeOffset started = _time.GetUtcNow();
+        EndpointCircuit circuit = _circuits.For(claimed);
 
         if (claimed.EndpointHealth is EndpointHealth.Disabled)
         {
             // Disabled since the delivery was queued, by its owner or by a result written just before
             // this claim. Nothing more goes to it.
+            circuit.Withdraw();
             DispatchMetrics.Cancelled.Add(1);
             DispatchLog.Cancelled(_logger, WorkerId, claimed.DeliveryId, claimed.EndpointId);
 
@@ -145,13 +148,13 @@ public sealed class DeliveryWorker
             // The request could outlive the lease. The reaper would hand the delivery to another
             // worker, this worker's result would be dropped as the stale one, and the consumer would
             // see the event twice.
+            circuit.Withdraw();
             DispatchMetrics.Stale.Add(1);
             DispatchLog.LeftStale(_logger, WorkerId, claimed.DeliveryId, remaining);
 
             return null;
         }
 
-        EndpointCircuit circuit = _circuits.For(claimed);
         Admission admission = circuit.TryAdmit(started);
 
         if (admission is Admission.Refused refused)

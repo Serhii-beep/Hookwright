@@ -37,6 +37,8 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
 
     public Exception? NextReapFailure { get; set; }
 
+    public Task ClaimGate { get; set; } = Task.CompletedTask;
+
     public Task CompleteGate { get; set; } = Task.CompletedTask;
 
     public int CompleteShortfall { get; set; }
@@ -95,7 +97,7 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
             .Deliveries;
     }
 
-    public Task<ClaimedBatch> ClaimAsync(
+    public async Task<ClaimedBatch> ClaimAsync(
         string leaseOwner,
         int batchSize,
         TimeSpan leaseDuration,
@@ -112,25 +114,29 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
             Calls.Add("claim");
         }
 
-        List<ClaimedDelivery> taken = [];
+        _claimed.Writer.TryWrite(call);
+        await ClaimGate.WaitAsync(cancellationToken);
 
         if (NextClaimFailure is { } failure)
         {
             NextClaimFailure = null;
-            _claimed.Writer.TryWrite(call);
 
-            return Task.FromException<ClaimedBatch>(failure);
+            throw failure;
         }
 
+        List<ClaimedDelivery> taken = [];
+        Dictionary<WebhookEndpointId, int> given = [];
         int waiting = _due.Count;
 
         for (int i = 0; i < waiting; i++)
         {
             ClaimedDelivery delivery = _due.Dequeue();
+            int soFar = given.GetValueOrDefault(delivery.EndpointId);
 
-            if (taken.Count < batchSize && round.Limits.GetValueOrDefault(delivery.EndpointId, round.PerEndpoint) > 0)
+            if (taken.Count < batchSize && soFar < round.Limits.GetValueOrDefault(delivery.EndpointId, round.PerEndpoint))
             {
                 taken.Add(delivery);
+                given[delivery.EndpointId] = soFar + 1;
             }
             else
             {
@@ -138,10 +144,9 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
             }
         }
 
-        _claimed.Writer.TryWrite(call);
-
-        return Task.FromResult(new ClaimedBatch(taken, taken.Count < batchSize ? null : taken[^1].EndpointId));
+        return new ClaimedBatch(taken, taken.Count < batchSize ? null : taken[^1].EndpointId);
     }
+
 
     public async Task<CompletionReport> CompleteAsync(
         string leaseOwner,

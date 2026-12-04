@@ -28,6 +28,7 @@ public sealed class MultiInstanceTests : IAsyncLifetime
     private static readonly DeliveryOptions Options = new()
     {
         BatchSize = 10,
+        MaxConnectionsPerEndpoint = 300,
         PollInterval = TimeSpan.FromMilliseconds(200),
         LeaseDuration = TimeSpan.FromSeconds(2),
         RequestTimeout = TimeSpan.FromSeconds(1)

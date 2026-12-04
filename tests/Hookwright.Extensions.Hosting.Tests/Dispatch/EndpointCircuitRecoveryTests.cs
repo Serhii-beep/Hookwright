@@ -105,7 +105,7 @@ public sealed class EndpointCircuitRecoveryTests
         Volatile.Read(ref successes).ShouldBe(Backlog);
         opened.Total.ShouldBeGreaterThanOrEqualTo(1);
         closed.Total.ShouldBeGreaterThanOrEqualTo(1);
-        deferred.Total.ShouldBeGreaterThanOrEqualTo(1);
+        deferred.Total.ShouldBeLessThanOrEqualTo(EndpointCircuit.OpenAfter * Options.MaxConnectionsPerEndpoint);
         WebhookEndpoint recovered = await database.FindEndpointAsync(registered.Id, token);
         recovered.Health.ShouldBe(EndpointHealth.Healthy);
         recovered.ConsecutiveFailures.ShouldBe(0);

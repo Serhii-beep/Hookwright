@@ -18,8 +18,9 @@ namespace Hookwright.Dispatch;
 /// as memory. The buffer holds two batches, one being handed out and one waiting, so that a claim
 /// round trip never leaves workers idle, and no more, so that a lease is never held long before
 /// anyone works on it. A claim serves endpoints in turn and takes up the round where the last one
-/// stopped. It passes over the endpoints whose circuits would refuse a delivery right now, instead
-/// of claiming their deliveries and handing them straight back.
+/// stopped. It takes no more for an endpoint than the endpoint's circuit has room for, so that
+/// nothing is claimed only to be handed straight back, and it is woken when an endpoint that had
+/// no room has some again.
 /// </remarks>
 public sealed class DeliveryClaimer
 {
@@ -39,7 +40,7 @@ public sealed class DeliveryClaimer
     /// </summary>
     /// <param name="store">Where deliveries are claimed from, and handed back to.</param>
     /// <param name="options">Batch size, lease duration, and the poll interval.</param>
-    /// <param name="circuits">Which endpoints this instance cannot send to right now.</param>
+    /// <param name="circuits">How much room each endpoint has, and when one gets room again.</param>
     /// <param name="workerId">This worker's name, from <see cref="Core.Deliveries.WorkerIdentity"/>.</param>
     /// <param name="timeProvider">The clock.</param>
     /// <param name="logger">Logger.</param>
@@ -72,6 +73,7 @@ public sealed class DeliveryClaimer
             SingleReader = false,
             FullMode = BoundedChannelFullMode.Wait
         });
+        circuits.RoomFreed += (_, _) => Wake();
     }
 
     /// <summary>
@@ -82,6 +84,10 @@ public sealed class DeliveryClaimer
     /// <summary>
     /// Claimed deliveries, in the order they were claimed. Completes once <see cref="RunAsync"/> has stopped.
     /// </summary>
+    /// <remarks>
+    /// Each one is expected by its endpoint's circuit. Whoever read it asks that circuit to admit it,
+    /// or withdraws it.
+    /// </remarks>
     public ChannelReader<ClaimedDelivery> Deliveries => _deliveries.Reader;
 
     /// <summary>
@@ -124,7 +130,7 @@ public sealed class DeliveryClaimer
     }
 
     /// <summary>
-    /// Cuts the current pause short, because work was just committed.
+    /// Cuts the current pause short, because work was just committed or an endpoint has room again.
     /// </summary>
     public void Wake()
     {
@@ -157,7 +163,7 @@ public sealed class DeliveryClaimer
     private async Task<int> ClaimAsync(int requested, CancellationToken cancellationToken)
     {
         DateTimeOffset now = _time.GetUtcNow();
-        ClaimRound round = new(_after, requested, _circuits.Refusing(now).ToDictionary(endpoint => endpoint, _ => 0));
+        ClaimRound round = new(_after, _options.MaxConnectionsPerEndpoint, _circuits.Room(now));
         ClaimedBatch batch = await _store
             .ClaimAsync(WorkerId, requested, _options.LeaseDuration, now, round, cancellationToken)
             .ConfigureAwait(false);
@@ -166,7 +172,13 @@ public sealed class DeliveryClaimer
 
         foreach (ClaimedDelivery delivery in batch.Deliveries)
         {
+            _circuits.For(delivery).Expect();
             await _deliveries.Writer.WriteAsync(delivery, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (HasRoomAgain(batch, round, now))
+        {
+            Wake();
         }
 
         if (batch.Deliveries.Count > 0)
@@ -178,8 +190,30 @@ public sealed class DeliveryClaimer
         return batch.Deliveries.Count;
     }
 
+    private bool HasRoomAgain(ClaimedBatch batch, ClaimRound round, DateTimeOffset now)
+    {
+        return batch.Deliveries
+            .GroupBy(delivery => delivery.EndpointId)
+            .Any(given => given.Count() >= round.Limits.GetValueOrDefault(given.Key, round.PerEndpoint)
+                && _circuits.Find(given.Key) is { } circuit
+                && circuit.Room(now) > 0);
+    }
+
     private async Task PauseAsync(TimeSpan pause, CancellationToken cancellationToken)
     {
+        if (_deliveries.Reader.Count >= _options.BatchSize)
+        {
+            TimeSpan held = pause < ClaimPacing.Floor ? pause : ClaimPacing.Floor;
+
+            await Task.Delay(held, _time, cancellationToken).ConfigureAwait(false);
+            pause -= held;
+
+            if (pause <= TimeSpan.Zero)
+            {
+                return;
+            }
+        }
+
         TaskCompletionSource wake = Volatile.Read(ref _wake);
         using CancellationTokenSource timer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Task delay = Task.Delay(pause, _time, timer.Token);

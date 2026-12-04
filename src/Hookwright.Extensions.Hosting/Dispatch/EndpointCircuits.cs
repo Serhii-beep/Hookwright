@@ -13,14 +13,16 @@ namespace Hookwright.Dispatch;
 /// A circuit is made the first time a claim for its endpoint is seen, seeded from
 /// the claim's view of the endpoint, and kept for the life of the instance: one per
 /// endpoint ever sent to, which is bounded by the endpoints that exist. The ceiling
-/// is <see cref="DeliveryOptions.MaxConnectionsPerEndpoint"/>.
+/// is <see cref="DeliveryOptions.MaxConnectionsPerEndpoint"/>. The claimer asks the
+/// registry how much room each endpoint has before a claim, and is told by it when
+/// an endpoint that had none has some again.
 /// </remarks>
 public sealed class EndpointCircuits
 {
     /// <summary>
-    /// The most endpoints <see cref="Refusing"/> names.
+    /// The most endpoints <see cref="Room"/> names.
     /// </summary>
-    public const int MaxRefusing = 256;
+    public const int MaxLimited = 256;
 
     private readonly ConcurrentDictionary<WebhookEndpointId, EndpointCircuit> _circuits = new();
     private readonly int _ceiling;
@@ -43,6 +45,11 @@ public sealed class EndpointCircuits
     }
 
     /// <summary>
+    /// Raised when an endpoint that had no room for another delivery has some again.
+    /// </summary>
+    public event EventHandler? RoomFreed;
+
+    /// <summary>
     /// How many endpoints this instance has a circuit for.
     /// </summary>
     public int Count => _circuits.Count;
@@ -57,12 +64,7 @@ public sealed class EndpointCircuits
 
         EndpointCircuit circuit = _circuits.GetOrAdd(
             claimed.EndpointId,
-            static (_, seed) => new EndpointCircuit(
-                seed.Circuits._ceiling,
-                seed.Circuits._cooldown,
-                seed.Circuits._disableAfter,
-                seed.Claimed.ConsecutiveFailures,
-                seed.Claimed.FailingSince),
+            static (_, seed) => seed.Circuits.Create(seed.Claimed),
             (Circuits: this, Claimed: claimed));
 
         circuit.Reconcile(claimed.FailingSince);
@@ -80,28 +82,40 @@ public sealed class EndpointCircuits
     }
 
     /// <summary>
-    /// The endpoints whose circuit would refuse a delivery now: every slot taken, or open with
-    /// no probe due. What the claimer tells the store to leave in the queue, <see cref="MaxRefusing"/>
-    /// at most.
+    /// The endpoints that have room for fewer deliveries than an idle, healthy one, each with its
+    /// room: what the claimer tells the store a claim may take from them. <see cref="MaxLimited"/>
+    /// at most, the closed circuits first and the tightest of those first.
     /// </summary>
     /// <param name="now">The current instant.</param>
-    public IReadOnlyCollection<WebhookEndpointId> Refusing(DateTimeOffset now)
+    public IReadOnlyDictionary<WebhookEndpointId, int> Room(DateTimeOffset now)
     {
-        List<WebhookEndpointId> refusing = [];
-        List<WebhookEndpointId> open = [];
+        List<KeyValuePair<WebhookEndpointId, int>> limited = [];
+        List<KeyValuePair<WebhookEndpointId, int>> open = [];
 
         foreach ((WebhookEndpointId endpointId, EndpointCircuit circuit) in _circuits)
         {
-            if (circuit.Room(now) > 0)
+            int room = circuit.Room(now);
+
+            if (room >= _ceiling)
             {
                 continue;
             }
 
-            (circuit.ReopensAt is null ? refusing : open).Add(endpointId);
+            (circuit.ReopensAt is null ? limited : open).Add(KeyValuePair.Create(endpointId, room));
         }
 
-        refusing.AddRange(open);
+        limited.Sort(static (left, right) => left.Value.CompareTo(right.Value));
+        limited.AddRange(open);
 
-        return refusing.Count <= MaxRefusing ? refusing : refusing.GetRange(0, MaxRefusing);
+        return limited.Take(MaxLimited).ToDictionary();
+    }
+
+    private EndpointCircuit Create(ClaimedDelivery claimed)
+    {
+        EndpointCircuit circuit = new(_ceiling, _cooldown, _disableAfter, claimed.ConsecutiveFailures, claimed.FailingSince);
+
+        circuit.RoomFreed += (_, _) => RoomFreed?.Invoke(this, EventArgs.Empty);
+
+        return circuit;
     }
 }

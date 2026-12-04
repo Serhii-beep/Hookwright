@@ -60,21 +60,70 @@ public sealed class EndpointCircuitsTests
     }
 
     [Fact]
-    public void Refusing_Always_NamesTheEndpointsWhoseCircuitWouldRefuseADeliveryNow()
+    public void Room_Always_NamesTheEndpointsWithLessRoomThanAnIdleOneAndSaysHowMuch()
     {
-        EndpointCircuits circuits = Circuits(connectionsPerEndpoint: 1);
+        EndpointCircuits circuits = Circuits(connectionsPerEndpoint: 2);
         ClaimedDelivery busy = TestDeliveries.Claimed(Now + Lease);
+        ClaimedDelivery expected = TestDeliveries.Claimed(Now + Lease);
         ClaimedDelivery open = TestDeliveries.Claimed(Now + Lease, WebhookEndpointId.New(), consecutiveFailures: 10, failingSince: Now.AddHours(-1));
         ClaimedDelivery idle = TestDeliveries.Claimed(Now + Lease);
 
         circuits.For(busy).TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+        circuits.For(busy).TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+        circuits.For(expected).Expect();
         EndpointCircuit opened = circuits.For(open);
         opened.Record(opened.TryAdmit(Now).ShouldBeOfType<Admission.Granted>(), AttemptOutcome.ServerError, Now);
         circuits.For(idle);
 
-        circuits.Refusing(Now).ShouldBe([busy.EndpointId, open.EndpointId], ignoreOrder: true);
-        circuits.Refusing(Now + Circuit.Cooldown).ShouldBe([busy.EndpointId]);
+        circuits.Room(Now).ShouldBe(
+            new Dictionary<WebhookEndpointId, int> { [busy.EndpointId] = 0, [expected.EndpointId] = 1, [open.EndpointId] = 0 },
+            ignoreOrder: true);
+        circuits.Room(Now + Circuit.Cooldown)[open.EndpointId].ShouldBe(1);
     }
+
+    [Fact]
+    public void Room_GivenMoreEndpointsThanAClaimShouldName_KeepsTheClosedOnesTheTightestFirst()
+    {
+        EndpointCircuits circuits = Circuits(connectionsPerEndpoint: 4);
+
+        for (int i = 0; i < EndpointCircuits.MaxLimited; i++)
+        {
+            circuits.For(TestDeliveries.Claimed(Now + Lease)).Expect();
+        }
+
+        ClaimedDelivery open = TestDeliveries.Claimed(
+            Now + Lease, WebhookEndpointId.New(), EndpointHealth.Failing, consecutiveFailures: 10, failingSince: Now.AddHours(-1));
+        circuits.For(open).TryAdmit(Now).ShouldBe(new Admission.Granted(isProbe: true));
+        ClaimedDelivery full = TestDeliveries.Claimed(Now + Lease);
+
+        for (int i = 0; i < 4; i++)
+        {
+            circuits.For(full).Expect();
+        }
+
+        IReadOnlyDictionary<WebhookEndpointId, int> room = circuits.Room(Now);
+
+        room.Count.ShouldBe(EndpointCircuits.MaxLimited);
+        room[full.EndpointId].ShouldBe(0);
+        room.ShouldNotContainKey(open.EndpointId);
+    }
+
+    [Fact]
+    public void RoomFreed_GivenAnEndpointThatHasRoomAgain_IsRaised()
+    {
+        EndpointCircuits circuits = Circuits(connectionsPerEndpoint: 1);
+        int freed = 0;
+        circuits.RoomFreed += (_, _) => freed++;
+        EndpointCircuit circuit = circuits.For(TestDeliveries.Claimed(Now + Lease));
+        Admission.Granted granted = circuit.TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+
+        freed.ShouldBe(0);
+
+        circuit.Record(granted, AttemptOutcome.Succeeded, Now);
+
+        freed.ShouldBe(1);
+    }
+
 
     [Fact]
     public void For_GivenAClaimThatShowsTheRunOfFailuresEnded_StopsTheCircuitsClock()
@@ -89,27 +138,6 @@ public sealed class EndpointCircuitsTests
         circuit.FailingSince.ShouldBeNull();
         circuit.ConsecutiveFailures.ShouldBe(12);
         circuit.Health.ShouldBe(EndpointHealth.Failing);
-    }
-
-    [Fact]
-    public void Refusing_GivenMoreEndpointsThanAClaimShouldName_NamesTheSaturatedOnesFirstAndStopsAtTheMost()
-    {
-        EndpointCircuits circuits = Circuits(connectionsPerEndpoint: 1);
-
-        for (int i = 0; i < EndpointCircuits.MaxRefusing + 10; i++)
-        {
-            ClaimedDelivery failing = TestDeliveries.Claimed(
-                Now + Lease, WebhookEndpointId.New(), EndpointHealth.Failing, consecutiveFailures: 10, failingSince: Now.AddHours(-1));
-            circuits.For(failing).TryAdmit(Now).ShouldBe(new Admission.Granted(isProbe: true));
-        }
-
-        ClaimedDelivery busy = TestDeliveries.Claimed(Now + Lease);
-        circuits.For(busy).TryAdmit(Now).ShouldBe(new Admission.Granted(isProbe: false));
-
-        IReadOnlyCollection<WebhookEndpointId> refusing = circuits.Refusing(Now);
-
-        refusing.Count.ShouldBe(EndpointCircuits.MaxRefusing);
-        refusing.First().ShouldBe(busy.EndpointId);
     }
 
     [Fact]

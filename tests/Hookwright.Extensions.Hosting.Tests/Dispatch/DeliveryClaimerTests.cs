@@ -1,4 +1,5 @@
 ﻿using Hookwright.Core.Configuration;
+using Hookwright.Core.Deliveries;
 using Hookwright.Core.Endpoints;
 using Hookwright.Core.Storage;
 using Hookwright.Dispatch;
@@ -59,32 +60,156 @@ public sealed class DeliveryClaimerTests
     }
 
     [Fact]
-    public async Task RunAsync_Always_TellsTheStoreWhichEndpointsItCannotSendTo()
+    public async Task RunAsync_Always_ClaimsNoMoreForAnEndpointThanItHasRoomForAndTellsItsCircuitWhatIsComing()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         RecordingLeaseStore store = new();
         SignallingTimeProvider time = new();
+        DateTimeOffset now = time.GetUtcNow();
         DeliveryOptions options = Options(batchSize: 10);
-        options.MaxConnectionsPerEndpoint = 1;
+        options.MaxConnectionsPerEndpoint = 2;
         EndpointCircuits circuits = new(options, new CircuitOptions());
-        ClaimedDelivery held = TestDeliveries.Claimed(time.GetUtcNow() + Lease);
-        circuits.For(held).TryAdmit(time.GetUtcNow()).ShouldBeOfType<Admission.Granted>();
-        store.MakeDue(TestDeliveries.Claimed(time.GetUtcNow() + Lease, held.EndpointId));
-        store.MakeDue(1, time.GetUtcNow() + Lease);
+        ClaimedDelivery full = TestDeliveries.Claimed(now + Lease);
+        ClaimedDelivery half = TestDeliveries.Claimed(now + Lease);
+        ClaimedDelivery idle = TestDeliveries.Claimed(now + Lease);
+        circuits.For(full).TryAdmit(now).ShouldBeOfType<Admission.Granted>();
+        circuits.For(full).TryAdmit(now).ShouldBeOfType<Admission.Granted>();
+        circuits.For(half).TryAdmit(now).ShouldBeOfType<Admission.Granted>();
+
+        foreach (ClaimedDelivery seen in new[] { full, half, idle })
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                store.MakeDue(TestDeliveries.Claimed(now + Lease, seen.EndpointId));
+            }
+        }
+
         DeliveryClaimer claimer = new(store, options, circuits, Worker, time, new FakeLogger<DeliveryClaimer>());
         using CancellationTokenSource stopping = new();
 
         Task run = claimer.RunAsync(stopping.Token);
 
         await store.NextClaimAsync(token);
-        (await claimer.Deliveries.ReadAsync(token)).EndpointId.ShouldNotBe(held.EndpointId);
+        await time.TimerCreatedAsync(token);
+        await stopping.CancelAsync();
+        await run;
+
+        ClaimRound round = store.Rounds.ShouldHaveSingleItem();
+        round.PerEndpoint.ShouldBe(2);
+        round.Limits.ShouldBe(
+            new Dictionary<WebhookEndpointId, int> { [full.EndpointId] = 0, [half.EndpointId] = 1 }, ignoreOrder: true);
+        store.Due.ShouldBe(6);
+        circuits.Find(full.EndpointId).ShouldNotBeNull().Expected.ShouldBe(0);
+        circuits.Find(half.EndpointId).ShouldNotBeNull().Expected.ShouldBe(1);
+        circuits.Find(idle.EndpointId).ShouldNotBeNull().Expected.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task RunAsync_GivenASlotGivenBack_ClaimsAtOnceWhatThereIsNowRoomFor()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        SignallingTimeProvider time = new();
+        DateTimeOffset start = time.GetUtcNow();
+        DeliveryOptions options = Options(batchSize: 10);
+        options.MaxConnectionsPerEndpoint = 1;
+        EndpointCircuits circuits = new(options, new CircuitOptions());
+        WebhookEndpointId endpoint = WebhookEndpointId.New();
+        store.MakeDue(TestDeliveries.Claimed(start + Lease, endpoint));
+        store.MakeDue(TestDeliveries.Claimed(start + Lease, endpoint));
+        DeliveryClaimer claimer = new(store, options, circuits, Worker, time, new FakeLogger<DeliveryClaimer>());
+        using CancellationTokenSource stopping = new();
+
+        Task run = claimer.RunAsync(stopping.Token);
+
+        await store.NextClaimAsync(token);
+        await time.TimerCreatedAsync(token);
+        ClaimedDelivery first = await claimer.Deliveries.ReadAsync(token);
+        store.Due.ShouldBe(1);
+
+        EndpointCircuit circuit = circuits.For(first);
+        circuit.Record(circuit.TryAdmit(start).ShouldBeOfType<Admission.Granted>(), AttemptOutcome.Succeeded, start);
+
+        (await store.NextClaimAsync(token)).Now.ShouldBe(start);
+        (await claimer.Deliveries.ReadAsync(token)).EndpointId.ShouldBe(endpoint);
 
         await stopping.CancelAsync();
         await run;
 
-        store.Rounds[0].Limits.ShouldHaveSingleItem().ShouldBe(KeyValuePair.Create(held.EndpointId, 0));
-        store.Due.ShouldBe(1);
+        store.Due.ShouldBe(0);
     }
+
+    [Fact]
+    public async Task RunAsync_GivenRoomThatCameBackWhileTheClaimWasOut_ClaimsAgainWithoutPausing()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        SignallingTimeProvider time = new();
+        DateTimeOffset start = time.GetUtcNow();
+        DeliveryOptions options = Options(batchSize: 10);
+        options.MaxConnectionsPerEndpoint = 2;
+        EndpointCircuits circuits = new(options, new CircuitOptions());
+        ClaimedDelivery seen = TestDeliveries.Claimed(start + Lease);
+        EndpointCircuit circuit = circuits.For(seen);
+        Admission.Granted first = circuit.TryAdmit(start).ShouldBeOfType<Admission.Granted>();
+        Admission.Granted second = circuit.TryAdmit(start).ShouldBeOfType<Admission.Granted>();
+        store.MakeDue(TestDeliveries.Claimed(start + Lease, seen.EndpointId));
+        store.MakeDue(TestDeliveries.Claimed(start + Lease, seen.EndpointId));
+        DeliveryClaimer claimer = new(store, options, circuits, Worker, time, new FakeLogger<DeliveryClaimer>());
+        using CancellationTokenSource stopping = new();
+
+        Task run = claimer.RunAsync(stopping.Token);
+
+        await store.NextClaimAsync(token);
+        await time.TimerCreatedAsync(token);
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.ClaimGate = gate.Task;
+
+        circuit.Record(first, AttemptOutcome.Succeeded, start);
+        await store.NextClaimAsync(token);
+        circuit.Record(second, AttemptOutcome.Succeeded, start);
+        store.ClaimGate = Task.CompletedTask;
+        gate.SetResult();
+
+        (await store.NextClaimAsync(token)).Now.ShouldBe(start);
+        await claimer.Deliveries.ReadAsync(token);
+        await claimer.Deliveries.ReadAsync(token);
+
+        await stopping.CancelAsync();
+        await run;
+
+        store.Rounds.Select(round => round.Limits.GetValueOrDefault(seen.EndpointId, -1)).Take(3).ShouldBe([0, 1, 1]);
+    }
+
+    [Fact]
+    public async Task Wake_GivenABatchStillWaitingForAWorker_DoesNotCutTheFloorShort()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        SignallingTimeProvider time = new();
+        DateTimeOffset start = time.GetUtcNow();
+        store.MakeDue(2, start + Lease);
+        DeliveryClaimer claimer = CreateClaimer(store, Options(batchSize: 2), time);
+        using CancellationTokenSource stopping = new();
+
+        Task run = claimer.RunAsync(stopping.Token);
+
+        await store.NextClaimAsync(token);
+        await store.NextClaimAsync(token);
+        await time.TimerCreatedAsync(token);
+
+        claimer.Wake();
+        await Task.Delay(100, token);
+        store.Claims.Count.ShouldBe(2);
+
+        time.Advance(ClaimPacing.Floor);
+
+        (await store.NextClaimAsync(token)).Now.ShouldBe(start + ClaimPacing.Floor);
+
+        await stopping.CancelAsync();
+        await run;
+    }
+
 
     [Fact]
     public async Task RunAsync_GivenABatchThatFilledBeforeTheRoundWasOver_ResumesAfterTheEndpointServedLast()

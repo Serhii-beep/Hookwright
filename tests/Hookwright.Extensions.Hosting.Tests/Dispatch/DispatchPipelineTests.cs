@@ -71,6 +71,50 @@ public sealed class DispatchPipelineTests
         transport.MaxInFlight.ShouldBe(4);
     }
 
+    [Theory]
+    [InlineData(6, 2)]
+    [InlineData(1, 3)]
+    public async Task RunAsync_GivenOneEndpointWithABacklog_ClaimsNoMoreThanItHasRoomForAndHandsNothingBack(int concurrency, int connections)
+    {
+        const int backlog = 12;
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ScriptedTransport transport = new() { Gate = gate.Task };
+        WebhookEndpointId endpoint = WebhookEndpointId.New();
+
+        for (int i = 0; i < backlog; i++)
+        {
+            store.MakeDue(TestDeliveries.Claimed(TimeProvider.System.GetUtcNow() + Lease, endpoint));
+        }
+
+        DeliveryOptions options = Options(batchSize: 10, concurrency);
+        options.MaxConnectionsPerEndpoint = connections;
+        DispatchPipeline pipeline = CreatePipeline(store, transport, options);
+        using CancellationTokenSource stopping = new();
+        int atOnce = Math.Min(concurrency, connections);
+
+        Task run = pipeline.RunAsync(stopping.Token);
+
+        for (int i = 0; i < atOnce; i++)
+        {
+            await transport.NextSendAsync(token);
+        }
+
+        await Task.Delay(300, token);
+        store.Due.ShouldBe(backlog - connections);
+
+        gate.SetResult();
+        await UntilAsync(() => store.Recorded == backlog, "every result to be recorded", token);
+        await stopping.CancelAsync();
+        await run;
+
+        transport.MaxInFlight.ShouldBe(atOnce);
+        transport.SentCount.ShouldBe(backlog);
+        store.Completions.SelectMany(call => call.Completions).ShouldAllBe(completion => completion.State == DeliveryState.Succeeded);
+    }
+
+
     [Fact]
     public async Task RunAsync_GivenAStoreThatStopsAnswering_StopsClaimingInsteadOfBuffering()
     {

@@ -249,6 +249,52 @@ public sealed class DeliveryWorkerTests
     }
 
     [Fact]
+    public async Task AttemptAsync_GivenADeliveryItsCircuitExpected_TakesItsPlaceInTheCircuit()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        FakeTimeProvider time = new();
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ScriptedTransport transport = new() { Gate = gate.Task };
+        EndpointCircuits circuits = new(Options, Circuit);
+        DeliveryWorker worker = CreateWorker(transport, time, circuits: circuits);
+        ClaimedDelivery claimed = TestDeliveries.Claimed(time.GetUtcNow() + Lease);
+        EndpointCircuit circuit = circuits.For(claimed);
+        circuit.Expect();
+
+        Task<DeliveryCompletion?> attempt = worker.AttemptAsync(claimed);
+        await transport.NextSendAsync(token);
+
+        circuit.Expected.ShouldBe(0);
+        circuit.InFlight.ShouldBe(1);
+
+        gate.SetResult();
+        (await attempt).ShouldNotBeNull().State.ShouldBe(DeliveryState.Succeeded);
+
+        circuit.InFlight.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task AttemptAsync_GivenAnExpectedDeliveryItWillNotSend_WithdrawsIt()
+    {
+        FakeTimeProvider time = new();
+        ScriptedTransport transport = new();
+        EndpointCircuits circuits = new(Options, Circuit);
+        DeliveryWorker worker = CreateWorker(transport, time, circuits: circuits);
+        ClaimedDelivery disabled = TestDeliveries.Claimed(time.GetUtcNow() + Lease, WebhookEndpointId.New(), EndpointHealth.Disabled);
+        ClaimedDelivery stale = TestDeliveries.Claimed(time.GetUtcNow() + TimeSpan.FromMilliseconds(999));
+        circuits.For(disabled).Expect();
+        circuits.For(stale).Expect();
+
+        (await worker.AttemptAsync(disabled)).ShouldNotBeNull().State.ShouldBe(DeliveryState.Cancelled);
+        (await worker.AttemptAsync(stale)).ShouldBeNull();
+
+        circuits.Find(disabled.EndpointId).ShouldNotBeNull().Expected.ShouldBe(0);
+        circuits.Find(stale.EndpointId).ShouldNotBeNull().Expected.ShouldBe(0);
+        transport.SentCount.ShouldBe(0);
+    }
+
+
+    [Fact]
     public async Task AttemptAsync_GivenAnOpenCircuit_DefersTheDeliveryUntilItReopens()
     {
         FakeTimeProvider time = new();
