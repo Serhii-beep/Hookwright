@@ -140,6 +140,23 @@ public sealed class AttemptOutcomesTests
             () => AttemptOutcomes.HealthSignalOf((AttemptOutcome)short.MaxValue));
     }
 
+    [Theory]
+    [InlineData(429, null, 1)]
+    [InlineData(429, 30, 30)]
+    [InlineData(503, 30, 30)]
+    [InlineData(503, null, null)]
+    [InlineData(502, null, null)]
+    [InlineData(504, null, null)]
+    [InlineData(null, null, null)]
+    public void PauseFor_Always_IsTheDelayTheEndpointNamedOrASecondWhenItOnlySaidTooManyRequests(
+    int? statusCode, int? requestedSeconds, int? pauseSeconds)
+    {
+        TimeSpan? requested = requestedSeconds is { } asked ? TimeSpan.FromSeconds(asked) : null;
+        TimeSpan? expected = pauseSeconds is { } pause ? TimeSpan.FromSeconds(pause) : null;
+
+        AttemptOutcomes.PauseFor(statusCode, requested).ShouldBe(expected);
+    }
+
     [Fact]
     public void RetiresEndpoint_Always_AppliesOnlyToGone()
     {

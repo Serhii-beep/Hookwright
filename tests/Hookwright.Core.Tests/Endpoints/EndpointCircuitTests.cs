@@ -548,6 +548,141 @@ public sealed class EndpointCircuitTests
         circuit.InFlight.ShouldBe(0);
     }
 
+    [Fact]
+    public void LimitRate_GivenALimit_LetsNoMoreStartInASecondThanItSays()
+    {
+        EndpointCircuit circuit = Circuit(concurrency: 8);
+
+        circuit.LimitRate(2);
+
+        circuit.RateLimit.ShouldBe(2);
+        circuit.Room(Now).ShouldBe(2);
+
+        Answer(circuit, Now);
+        Answer(circuit, Now);
+
+        circuit.Room(Now).ShouldBe(0);
+        circuit.RoomAt(Now).ShouldBe(Now.AddSeconds(1));
+        circuit.TryAdmit(Now).ShouldBe(new Admission.Refused(Now.AddSeconds(1)));
+        circuit.Room(Now.AddSeconds(1)).ShouldBe(2);
+        circuit.RoomAt(Now.AddSeconds(1)).ShouldBeNull();
+    }
+
+    [Fact]
+    public void Room_GivenARateLimit_CountsWhatIsExpectedAgainstItAsWell()
+    {
+        EndpointCircuit circuit = Circuit(concurrency: 8);
+        circuit.LimitRate(3);
+
+        circuit.Expect();
+        circuit.Expect();
+
+        circuit.Room(Now).ShouldBe(1);
+
+        circuit.TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+        circuit.TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+
+        circuit.Room(Now).ShouldBe(1);
+    }
+
+    [Fact]
+    public void LimitRate_GivenAChangedLimit_HoldsToItFromNowAndToNoneOnceItIsLifted()
+    {
+        EndpointCircuit circuit = Circuit(concurrency: 8);
+        circuit.LimitRate(1);
+        Answer(circuit, Now);
+        circuit.Room(Now).ShouldBe(0);
+
+        circuit.LimitRate(3);
+
+        circuit.Room(Now).ShouldBe(2);
+
+        circuit.LimitRate(null);
+
+        circuit.RateLimit.ShouldBeNull();
+        circuit.Room(Now).ShouldBe(8);
+    }
+
+    [Fact]
+    public void RoomAt_GivenACircuitThatWaitsForASlotOrIsOpen_IsNullBecauseTheClockWillNotMakeRoom()
+    {
+        EndpointCircuit busy = Circuit(concurrency: 1);
+        busy.LimitRate(5);
+        busy.TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+
+        busy.Room(Now).ShouldBe(0);
+        busy.RoomAt(Now).ShouldBeNull();
+        Open().RoomAt(Now).ShouldBeNull();
+    }
+
+    [Fact]
+    public void Record_GivenAFailureThatAsksForAPause_HoldsTheEndpointUntilItIsOver()
+    {
+        EndpointCircuit circuit = Circuit();
+        Admission.Granted granted = circuit.TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+        DateTimeOffset until = Now.AddSeconds(2);
+
+        circuit.Record(granted, AttemptOutcome.Throttled, Now, TimeSpan.FromSeconds(2)).ShouldBe(CircuitChange.Held);
+
+        circuit.HeldUntil.ShouldBe(until);
+        circuit.Room(Now).ShouldBe(0);
+        circuit.RoomAt(Now).ShouldBe(until);
+        circuit.TryAdmit(until - TimeSpan.FromTicks(1)).ShouldBe(new Admission.Refused(until));
+        circuit.Room(until).ShouldBe(Concurrency);
+        circuit.RoomAt(until).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(AttemptOutcome.Throttled, 30, 30)]
+    [InlineData(AttemptOutcome.ServerError, 30, 30)]
+    [InlineData(AttemptOutcome.ServerError, 172_800, 3_600)]
+    [InlineData(AttemptOutcome.Throttled, 0, 0)]
+    [InlineData(AttemptOutcome.Throttled, null, 0)]
+    [InlineData(AttemptOutcome.ServerError, null, 0)]
+    [InlineData(AttemptOutcome.Succeeded, 30, 0)]
+    public void Record_GivenWhatTheEndpointAskedFor_HoldsItThatLongButNoLongerThanTheLongestHoldAndOnlyAfterAFailure(
+        AttemptOutcome outcome, int? pauseSeconds, int heldSeconds)
+    {
+        EndpointCircuit circuit = Circuit();
+        Admission.Granted granted = circuit.TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+        TimeSpan? pause = pauseSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
+
+        CircuitChange change = circuit.Record(granted, outcome, Now, pause);
+
+        change.ShouldBe(heldSeconds > 0 ? CircuitChange.Held : CircuitChange.None);
+        circuit.HeldUntil.ShouldBe(heldSeconds > 0 ? Now.AddSeconds(heldSeconds) : null);
+        circuit.Room(Now).ShouldBe(heldSeconds > 0 ? 0 : Concurrency);
+    }
+
+    [Fact]
+    public void Record_GivenAShorterPauseThanTheOneInForce_KeepsTheLongerOne()
+    {
+        EndpointCircuit circuit = Circuit();
+        Admission.Granted first = circuit.TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+        Admission.Granted second = circuit.TryAdmit(Now).ShouldBeOfType<Admission.Granted>();
+        circuit.Record(first, AttemptOutcome.Throttled, Now, TimeSpan.FromSeconds(30)).ShouldBe(CircuitChange.Held);
+
+        circuit.Record(second, AttemptOutcome.Throttled, Now.AddSeconds(1), TimeSpan.FromSeconds(1)).ShouldBe(CircuitChange.None);
+
+        circuit.HeldUntil.ShouldBe(Now.AddSeconds(30));
+    }
+
+    [Fact]
+    public void Record_GivenAProbeThatIsToldToWait_ReopensTheCircuitAndHoldsItForAsLongAsItWasTold()
+    {
+        EndpointCircuit circuit = Open();
+        DateTimeOffset reopened = Now + Cooldown;
+        Admission.Granted probe = circuit.TryAdmit(reopened).ShouldBeOfType<Admission.Granted>();
+
+        circuit.Record(probe, AttemptOutcome.Throttled, reopened, TimeSpan.FromMinutes(5)).ShouldBe(CircuitChange.Opened);
+
+        circuit.ReopensAt.ShouldBe(reopened + Cooldown);
+        circuit.HeldUntil.ShouldBe(reopened.AddMinutes(5));
+        circuit.Room(reopened + Cooldown).ShouldBe(0);
+        circuit.TryAdmit(reopened + Cooldown).ShouldBe(new Admission.Refused(reopened.AddMinutes(5)));
+        circuit.TryAdmit(reopened.AddMinutes(5)).ShouldBe(new Admission.Granted(isProbe: true));
+    }
+
 
     [Fact]
     public void Reconcile_GivenARecordOfALaterRun_RestartsTheClockThere()

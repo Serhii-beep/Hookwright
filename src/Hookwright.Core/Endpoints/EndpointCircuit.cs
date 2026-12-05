@@ -3,8 +3,8 @@
 namespace Hookwright.Core.Endpoints;
 
 /// <summary>
-/// One endpoint's circuit breaker and concurrency limit: how many deliveries may be in flight to it
-/// at once, and whether any may go at all.
+/// One endpoint's circuit breaker, concurrency limit, and rate limit: how many deliveries may be in flight
+/// to it at once, how many may start in a second, and whether any may go at all.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -26,6 +26,11 @@ namespace Hookwright.Core.Endpoints;
 /// The room is what the limit leaves once the deliveries in flight and the expected ones are counted:
 /// what a claim may take for the endpoint with nothing turned away when it arrives.
 /// </para>
+/// <para>
+/// Two things hold an endpoint back by the clock rather than by a slot. Its rate limit, when it has one:
+/// no more deliveries start in any one second than the limit says and a pause it asks for: a failure that
+/// comes with one holds everything back for as long as it asked, and never for longer than <see cref="LongestHold"/>.
+/// </para>
 /// </remarks>
 public sealed class EndpointCircuit
 {
@@ -39,6 +44,11 @@ public sealed class EndpointCircuit
     /// </summary>
     public const int OpenAfter = 10;
 
+    /// <summary>
+    /// The maximum duration of a hold.
+    /// </summary>
+    public static readonly TimeSpan LongestHold = TimeSpan.FromHours(1);
+
     private readonly Lock _gate = new();
     private readonly int _maxConcurrency;
     private readonly TimeSpan _cooldown;
@@ -51,6 +61,8 @@ public sealed class EndpointCircuit
     private bool _probing;
     private DateTimeOffset _reopensAt;
     private int _expected;
+    private RateWindow? _rate;
+    private DateTimeOffset _heldUntil = DateTimeOffset.MinValue;
 
     /// <summary>
     /// Creates the circuit for one endpoint.
@@ -132,6 +144,35 @@ public sealed class EndpointCircuit
     }
 
     /// <summary>
+    /// Gets the maximum number of requests allowed per second, or null if no rate limit is configured.
+    /// </summary>
+    public int? RateLimit
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _rate?.PerSecond;
+            }
+        }
+    }
+
+    /// <summary>
+    /// When the pause the endpoint last asked for is over, or <see langword="null"/> if it
+    /// never asked for one.
+    /// </summary>
+    public DateTimeOffset? HeldUntil
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _heldUntil == DateTimeOffset.MinValue ? null : _heldUntil;
+            }
+        }
+    }
+
+    /// <summary>
     /// Retryable failures since the endpoint last answered, as this instance has seen them.
     /// </summary>
     public int ConsecutiveFailures
@@ -195,12 +236,39 @@ public sealed class EndpointCircuit
     {
         lock (_gate)
         {
-            if (_open)
+            if (now < _heldUntil)
             {
-                return !_probing && _expected == 0 && now >= _reopensAt ? 1 : 0;
+                return 0;
             }
 
-            return Math.Max(0, _limit - _inFlight - _expected);
+            int room = _open
+                ? (!_probing && _expected == 0 && now >= _reopensAt ? 1 : 0)
+                : Math.Max(0, _limit - _inFlight - _expected);
+
+            return _rate is null ? room : Math.Min(room, Math.Max(0, _rate.Room(now) - _expected));
+        }
+    }
+
+    /// <summary>
+    /// When the circuit, having no room now, gets some by the clock alone: the pause the
+    /// endpoint asked for is over, or its rate limit lets another delivery start. <see langword="null"/>
+    /// when there is room now, and when room waits for a slot to come back rather than for
+    /// the clock.
+    /// </summary>
+    /// <remarks>
+    /// An open circuit does not count. Its probe falls die by the clock too, and the next poll finds it.
+    /// </remarks>
+    /// <param name="now">The current instant.</param>
+    public DateTimeOffset? RoomAt(DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            if (now < _heldUntil)
+            {
+                return _heldUntil;
+            }
+
+            return !_open && _inFlight + _expected < _limit ? _rate?.RoomAt(now) : null;
         }
     }
 
@@ -241,7 +309,8 @@ public sealed class EndpointCircuit
     /// <param name="now">The current instant.</param>
     /// <returns>
     /// <see cref="Admission.Granted"/>, holding a slot until <see cref="Record"/> or <see cref="Release"/>
-    /// gives it back, otherwise <see cref="Admission.Refused"/>, saying when an open circuit reopens.
+    /// gives it back, otherwise <see cref="Admission.Refused"/>, saying when the endpoint will take a
+    /// delivery again where the circuit knows.
     /// </returns>
     public Admission TryAdmit(DateTimeOffset now)
     {
@@ -249,27 +318,32 @@ public sealed class EndpointCircuit
         {
             Arrive();
 
+            if (now < _heldUntil)
+            {
+                return new Admission.Refused(_heldUntil);
+            }
+
             if (_open)
             {
                 if (_probing || now < _reopensAt)
                 {
                     return new Admission.Refused(_probing ? null : _reopensAt);
                 }
-
-                _probing = true;
-                _inFlight++;
-
-                return new Admission.Granted(isProbe: true);
             }
-
-            if (_inFlight >= _limit)
+            else if (_inFlight >= _limit)
             {
                 return new Admission.Refused(null);
             }
 
+            if (_rate is not null && !_rate.TryStart(now))
+            {
+                return new Admission.Refused(_rate.RoomAt(now));
+            }
+
+            _probing = _open;
             _inFlight++;
 
-            return new Admission.Granted(isProbe: false);
+            return new Admission.Granted(isProbe: _open);
         }
     }
 
@@ -279,8 +353,13 @@ public sealed class EndpointCircuit
     /// <param name="admission">The admission the delivery went out under.</param>
     /// <param name="outcome">What the attempt produced.</param>
     /// <param name="now">The current instant.</param>
+    /// <param name="pause">How long the endpoint asked to be left alone, when it asked.</param>
     /// <returns>What changed.</returns>
-    public CircuitChange Record(Admission.Granted admission, AttemptOutcome outcome, DateTimeOffset now)
+    public CircuitChange Record(
+        Admission.Granted admission,
+        AttemptOutcome outcome,
+        DateTimeOffset now,
+        TimeSpan? pause = null)
     {
         ArgumentNullException.ThrowIfNull(admission);
 
@@ -290,7 +369,7 @@ public sealed class EndpointCircuit
         lock (_gate)
         {
             bool full = FullLocked();
-            change = Learn(admission, outcome, now);
+            change = Learn(admission, outcome, now, pause);
             freed = full && !FullLocked();
         }
 
@@ -335,6 +414,31 @@ public sealed class EndpointCircuit
         }
     }
 
+    /// <summary>
+    /// Takes the store's word for the endpoint's rate limit, which its owner may change at any time.
+    /// </summary>
+    /// <param name="perSecond">
+    /// The most deliveries that may start in any one second, or <see langword="null"/> for no limit.
+    /// </param>
+    public void LimitRate(int? perSecond)
+    {
+        lock (_gate)
+        {
+            if (perSecond is not { } limit)
+            {
+                _rate = null;
+            }
+            else if (_rate is null)
+            {
+                _rate = new RateWindow(limit);
+            }
+            else
+            {
+                _rate.LimitTo(limit);
+            }
+        }
+    }
+
     private static int LimitFor(int failures, int maxConcurrency)
     {
         if (failures < DegradeAfter)
@@ -359,9 +463,10 @@ public sealed class EndpointCircuit
         };
     }
 
-    private CircuitChange Learn(Admission.Granted admission, AttemptOutcome outcome, DateTimeOffset now)
+    private CircuitChange Learn(Admission.Granted admission, AttemptOutcome outcome, DateTimeOffset now, TimeSpan? pause)
     {
         EndpointHealth before = HealthLocked();
+        bool held = false;
         Leave(admission);
 
         if (_open && !admission.IsProbe)
@@ -375,6 +480,8 @@ public sealed class EndpointCircuit
                 Answered();
                 break;
             case HealthSignal.Failed:
+                held = Hold(pause, now);
+
                 if (Failed(now))
                 {
                     return CircuitChange.Exhausted;
@@ -385,7 +492,28 @@ public sealed class EndpointCircuit
                 return CircuitChange.None;
         }
 
-        return ChangeBetween(before, HealthLocked());
+        CircuitChange change = ChangeBetween(before, HealthLocked());
+
+        return change is CircuitChange.None && held ? CircuitChange.Held : change;
+    }
+
+    private bool Hold(TimeSpan? pause, DateTimeOffset now)
+    {
+        if (pause is not { } asked || asked <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        DateTimeOffset until = now + (asked < LongestHold ? asked : LongestHold);
+
+        if (until <= _heldUntil)
+        {
+            return false;
+        }
+
+        _heldUntil = until;
+
+        return true;
     }
 
     private bool FullLocked()

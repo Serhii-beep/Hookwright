@@ -40,16 +40,17 @@ public abstract record Admission
         /// <summary>
         /// Creates the refusal.
         /// </summary>
-        /// <param name="reopensAt">When an open circuit will admit a probe, if that is the reason.</param>
-        public Refused(DateTimeOffset? reopensAt)
+        /// <param name="readyAt">When the endpoint will take a delivery again, where the circuit knows.</param>
+        public Refused(DateTimeOffset? readyAt)
         {
-            ReopensAt = reopensAt;
+            ReadyAt = readyAt;
         }
 
         /// <summary>
-        /// When the circuit, being open, will admit a probe. <see langword="null"/> when every slot is
-        /// taken or a probe is already in flight, which is a matter of moments rather than of the cooldown.
+        /// When the endpoint will take a delivery again: an open circuit's next probe, the end of a pause
+        /// the endpoint asked for, or the moment its rate limit has room. <see langword="null"/> when every
+        /// slot is taken or a probe is already in flight, which is a matter of moments.
         /// </summary>
-        public DateTimeOffset? ReopensAt { get; }
+        public DateTimeOffset? ReadyAt { get; }
     }
 }

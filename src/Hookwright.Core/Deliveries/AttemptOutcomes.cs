@@ -7,6 +7,14 @@
 public static class AttemptOutcomes
 {
     /// <summary>
+    /// How long an endpoint is left alone when it says it has too many requests
+    /// and does not say for how long.
+    /// </summary>
+    public static readonly TimeSpan ThrottlePause = TimeSpan.FromSeconds(1);
+
+    private const int TooManyRequests = 429;
+
+    /// <summary>
     /// Classifies the HTTP status code and endpoint answered with.
     /// </summary>
     /// <remarks>
@@ -81,6 +89,18 @@ public static class AttemptOutcomes
                 outcome,
                 "No health signal is defined for this outcome.")
         };
+    }
+
+    /// <summary>
+    /// How long the endpoint asked to be left alone after an attempt: the delay it named, or
+    /// <see cref="ThrottlePause"/> when it said only that it had too many requests.
+    /// </summary>
+    /// <param name="statusCode">The status the endpoint answered with, if it answered.</param>
+    /// <param name="requestedDelay">The delay the endpoint named, if it named one.</param>
+    /// <returns>The pause, or <see langword="null"/> when the endpoint asked for none.</returns>
+    public static TimeSpan? PauseFor(int? statusCode, TimeSpan? requestedDelay)
+    {
+        return requestedDelay ?? (statusCode == TooManyRequests ? ThrottlePause : null);
     }
 
     /// <summary>

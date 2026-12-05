@@ -75,7 +75,8 @@ public sealed class WebhookEndpoint
     public PartitionMode PartitionMode { get; private set; }
 
     /// <summary>
-    /// Maximum requests per second, or <see langword="null"/> for no explicit limit.
+    /// The most deliveries that may start to the endpoint in any one second, or <see langword="null"/>
+    /// for no limit. Each instance of the host holds the endpoint to it on its own.
     /// </summary>
     public int? RateLimitPerSecond { get; private set; }
 

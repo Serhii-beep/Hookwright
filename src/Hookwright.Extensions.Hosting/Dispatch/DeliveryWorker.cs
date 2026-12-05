@@ -239,7 +239,7 @@ public sealed class DeliveryWorker
 
     private DeliveryCompletion Defer(ClaimedDelivery claimed, EndpointCircuit circuit, Admission.Refused refused, DateTimeOffset now)
     {
-        DateTimeOffset dueAt = (refused.ReopensAt ?? now) + _delivery.PollInterval * (0.5 + Random.Shared.NextDouble());
+        DateTimeOffset dueAt = (refused.ReadyAt ?? now) + _delivery.PollInterval * (0.5 + Random.Shared.NextDouble());
 
         DispatchMetrics.Deferred.Add(1);
         DispatchLog.Deferred(_logger, WorkerId, claimed.DeliveryId, dueAt, claimed.EndpointId, circuit.Health);

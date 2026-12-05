@@ -35,5 +35,11 @@ public enum CircuitChange
     /// <summary>
     /// The endpoint has been failing for longer than it is allowed to. Is should be disabled.
     /// </summary>
-    Exhausted = 5
+    Exhausted = 5,
+
+    /// <summary>
+    /// The endpoint asked to be left alone for a while, and nothing else about its circuit changed.
+    /// Nothing goes to it until the pause is over.
+    /// </summary>
+    Held = 6
 }
