@@ -58,6 +58,9 @@ public static class DispatchMetrics
     internal static readonly Counter<long> EndpointsDisabled = Meter.CreateCounter<long>(
         "hookwright.endpoints.disabled", "{endpoint}", "Endpoints the engine disabled, for a 410 or for failing longer than allowed.");
 
+    internal static readonly Counter<long> EndpointsHeld = Meter.CreateCounter<long>(
+        "hookwright.endpoints.held", "{endpoint}", "Pauses an endpoint asked for, by saying it had too many requests or by naming a delay with a failure.");
+
     internal static void CountAttempt(AttemptOutcome outcome)
     {
         Attempted.Add(1, OutcomeTags[outcome]);

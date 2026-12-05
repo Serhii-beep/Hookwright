@@ -15,7 +15,8 @@ namespace Hookwright.Dispatch;
 /// endpoint ever sent to, which is bounded by the endpoints that exist. The ceiling
 /// is <see cref="DeliveryOptions.MaxConnectionsPerEndpoint"/>. The claimer asks the
 /// registry how much room each endpoint has before a claim, and is told by it when
-/// an endpoint that had none has some again.
+/// an endpoint that had none has some again. Each claim also brings the endpoint's
+/// rate limit as the store has it, and the circuit takes it.
 /// </remarks>
 public sealed class EndpointCircuits
 {
@@ -68,6 +69,7 @@ public sealed class EndpointCircuits
             (Circuits: this, Claimed: claimed));
 
         circuit.Reconcile(claimed.FailingSince);
+        circuit.LimitRate(claimed.RateLimitPerSecond);
 
         return circuit;
     }
@@ -108,6 +110,27 @@ public sealed class EndpointCircuits
         limited.AddRange(open);
 
         return limited.Take(MaxLimited).ToDictionary();
+    }
+
+    /// <summary>
+    /// When the first of the endpoints that have no room now gets some by the clock alone: the
+    /// pause it asked for is over, or its rate limit lets another delivery start. <see langword="null"/>
+    /// when none is waiting for the clock.
+    /// </summary>
+    /// <param name="now">The current instant.</param>
+    public DateTimeOffset? RoomAt(DateTimeOffset now)
+    {
+        DateTimeOffset? first = null;
+
+        foreach ((_, EndpointCircuit circuit) in _circuits)
+        {
+            if (circuit.RoomAt(now) is { } at && (first is null || at < first))
+            {
+                first = at;
+            }
+        }
+
+        return first;
     }
 
     private EndpointCircuit Create(ClaimedDelivery claimed)

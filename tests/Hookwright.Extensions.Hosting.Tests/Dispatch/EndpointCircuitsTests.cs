@@ -124,6 +124,53 @@ public sealed class EndpointCircuitsTests
         freed.ShouldBe(1);
     }
 
+    [Fact]
+    public void For_Always_GivesTheCircuitTheEndpointsRateLimitAsTheClaimHasIt()
+    {
+        EndpointCircuits circuits = Circuits(connectionsPerEndpoint: 8);
+        WebhookEndpointId endpoint = WebhookEndpointId.New();
+
+        circuits.For(TestDeliveries.Claimed(Now + Lease, endpoint, rateLimitPerSecond: 5)).RateLimit.ShouldBe(5);
+        circuits.For(TestDeliveries.Claimed(Now + Lease, endpoint, rateLimitPerSecond: 2)).RateLimit.ShouldBe(2);
+        circuits.For(TestDeliveries.Claimed(Now + Lease, endpoint)).RateLimit.ShouldBeNull();
+    }
+
+    [Fact]
+    public void Room_GivenAnEndpointWithARateLimit_NamesItWithWhatTheLimitLeaves()
+    {
+        EndpointCircuits circuits = Circuits(connectionsPerEndpoint: 8);
+        ClaimedDelivery limited = TestDeliveries.Claimed(Now + Lease, WebhookEndpointId.New(), rateLimitPerSecond: 3);
+        EndpointCircuit circuit = circuits.For(limited);
+
+        circuits.Room(Now).ShouldHaveSingleItem().ShouldBe(KeyValuePair.Create(limited.EndpointId, 3));
+
+        for (int i = 0; i < 3; i++)
+        {
+            circuit.Record(circuit.TryAdmit(Now).ShouldBeOfType<Admission.Granted>(), AttemptOutcome.Succeeded, Now);
+        }
+
+        circuits.Room(Now).ShouldHaveSingleItem().ShouldBe(KeyValuePair.Create(limited.EndpointId, 0));
+        circuits.Room(Now.AddSeconds(1)).ShouldHaveSingleItem().ShouldBe(KeyValuePair.Create(limited.EndpointId, 3));
+    }
+
+    [Fact]
+    public void RoomAt_Always_IsWhenTheFirstEndpointHeldBackByTheClockGetsRoom()
+    {
+        EndpointCircuits circuits = Circuits(connectionsPerEndpoint: 8);
+
+        circuits.RoomAt(Now).ShouldBeNull();
+
+        EndpointCircuit paced = circuits.For(TestDeliveries.Claimed(Now + Lease, WebhookEndpointId.New(), rateLimitPerSecond: 1));
+        paced.Record(paced.TryAdmit(Now).ShouldBeOfType<Admission.Granted>(), AttemptOutcome.Succeeded, Now);
+        EndpointCircuit held = circuits.For(TestDeliveries.Claimed(Now + Lease));
+        held.Record(held.TryAdmit(Now).ShouldBeOfType<Admission.Granted>(), AttemptOutcome.Throttled, Now, TimeSpan.FromSeconds(30));
+        circuits.For(TestDeliveries.Claimed(Now + Lease));
+        circuits.For(TestDeliveries.Claimed(Now + Lease, WebhookEndpointId.New(), consecutiveFailures: 10, failingSince: Now.AddHours(-1)));
+
+        circuits.RoomAt(Now).ShouldBe(Now.AddSeconds(1));
+        circuits.RoomAt(Now.AddSeconds(1)).ShouldBe(Now.AddSeconds(30));
+        circuits.RoomAt(Now.AddSeconds(30)).ShouldBeNull();
+    }
 
     [Fact]
     public void For_GivenAClaimThatShowsTheRunOfFailuresEnded_StopsTheCircuitsClock()

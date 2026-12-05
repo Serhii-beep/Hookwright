@@ -67,4 +67,7 @@ internal static partial class DispatchLog
 
     [LoggerMessage(EventId = 43, Level = LogLevel.Information, Message = "Endpoint {EndpointId} is back at full concurrency")]
     public static partial void CircuitRecovered(ILogger logger, WebhookEndpointId endpointId);
+
+    [LoggerMessage(EventId = 44, Level = LogLevel.Information, Message = "Endpoint {EndpointId} asked to be left alone. Nothing more goes to it before {HeldUntil}")]
+    public static partial void EndpointHeld(ILogger logger, WebhookEndpointId endpointId, DateTimeOffset? heldUntil);
 }

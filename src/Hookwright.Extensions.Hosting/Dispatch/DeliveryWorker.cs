@@ -39,7 +39,8 @@ public sealed class DeliveryWorker
     /// <param name="policy">Decides what follows each attempt.</param>
     /// <param name="circuits">This instance's circuits, one per endpoint.</param>
     /// <param name="deliveryOptions">
-    /// The request timeout, which a lease must outlast, and the poll interval a deferral waits.
+    /// The request timeout, which a lease must outlast, and the poll interval a deferral waits
+    /// when the circuit cannot say when the endpoint is ready.
     /// </param>
     /// <param name="retentionOptions">How much of a failure's reason is recorded.</param>
     /// <param name="workerId">This worker's name, the one its leases are held under.</param>
@@ -195,7 +196,8 @@ public sealed class DeliveryWorker
         }
 
         DateTimeOffset now = _time.GetUtcNow();
-        CircuitChange change = circuit.Record(admission, result.Attempt.Outcome, now);
+        CircuitChange change = circuit.Record(
+            admission, result.Attempt.Outcome, now, AttemptOutcomes.PauseFor(result.Attempt.ResponseStatusCode, result.RequestedDelay));
         RetryDecision decision = _policy.Decide(result.Attempt.Outcome, claimed.AttemptCount, result.RequestedDelay, now);
 
         DispatchMetrics.CountAttempt(result.Attempt.Outcome);
@@ -239,7 +241,7 @@ public sealed class DeliveryWorker
 
     private DeliveryCompletion Defer(ClaimedDelivery claimed, EndpointCircuit circuit, Admission.Refused refused, DateTimeOffset now)
     {
-        DateTimeOffset dueAt = (refused.ReadyAt ?? now) + _delivery.PollInterval * (0.5 + Random.Shared.NextDouble());
+        DateTimeOffset dueAt = refused.ReadyAt ?? now + _delivery.PollInterval * (0.5 + Random.Shared.NextDouble());
 
         DispatchMetrics.Deferred.Add(1);
         DispatchLog.Deferred(_logger, WorkerId, claimed.DeliveryId, dueAt, claimed.EndpointId, circuit.Health);
@@ -264,6 +266,10 @@ public sealed class DeliveryWorker
                 break;
             case CircuitChange.Recovered:
                 DispatchLog.CircuitRecovered(_logger, endpointId);
+                break;
+            case CircuitChange.Held:
+                DispatchMetrics.EndpointsHeld.Add(1);
+                DispatchLog.EndpointHeld(_logger, endpointId, circuit.HeldUntil);
                 break;
             default:
                 break;

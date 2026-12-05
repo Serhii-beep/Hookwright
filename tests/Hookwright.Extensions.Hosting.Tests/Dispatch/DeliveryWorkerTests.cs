@@ -293,6 +293,52 @@ public sealed class DeliveryWorkerTests
         transport.SentCount.ShouldBe(0);
     }
 
+    [Theory]
+    [InlineData(429, 30, 30)]
+    [InlineData(503, 30, 30)]
+    [InlineData(429, null, 1)]
+    public async Task AttemptAsync_GivenAnAnswerThatAsksForAPause_HoldsTheEndpointAndDefersWhatComesNextUntilItIsOver(
+    int status, int? requestedSeconds, int heldSeconds)
+    {
+        FakeTimeProvider time = new();
+        ScriptedTransport transport = new(_ => status, requestedSeconds is { } asked ? TimeSpan.FromSeconds(asked) : null);
+        FakeLogger<DeliveryWorker> logger = new();
+        using MetricProbe held = new("hookwright.endpoints.held");
+        WebhookEndpointId endpoint = WebhookEndpointId.New();
+        EndpointCircuits circuits = new(Options, Circuit);
+        DeliveryWorker worker = CreateWorker(transport, time, logger, circuits: circuits);
+        DateTimeOffset until = time.GetUtcNow().AddSeconds(heldSeconds);
+
+        DeliveryCompletion first = (await worker.AttemptAsync(Claimed(time, endpoint))).ShouldNotBeNull();
+        DeliveryCompletion next = (await worker.AttemptAsync(Claimed(time, endpoint))).ShouldNotBeNull();
+
+        first.Attempt.ShouldNotBeNull().ResponseStatusCode.ShouldBe(status);
+        circuits.Find(endpoint).ShouldNotBeNull().HeldUntil.ShouldBe(until);
+        next.Attempt.ShouldBeNull();
+        next.GivesBackAttempt.ShouldBeTrue();
+        next.NextAttemptAt.ShouldBe(until);
+        transport.SentCount.ShouldBe(1);
+        held.Total.ShouldBe(1);
+        logger.Collector.GetSnapshot().ShouldContain(record => record.Level == LogLevel.Information
+            && record.Message.StartsWith($"Endpoint {endpoint} asked to be left alone. Nothing more goes to it before ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AttemptAsync_GivenAGatewayErrorThatNamesNoDelay_DoesNotHoldTheEndpoint()
+    {
+        FakeTimeProvider time = new();
+        ScriptedTransport transport = new(_ => 502);
+        WebhookEndpointId endpoint = WebhookEndpointId.New();
+        EndpointCircuits circuits = new(Options, Circuit);
+        DeliveryWorker worker = CreateWorker(transport, time, circuits: circuits);
+
+        await worker.AttemptAsync(Claimed(time, endpoint));
+        DeliveryCompletion next = (await worker.AttemptAsync(Claimed(time, endpoint))).ShouldNotBeNull();
+
+        circuits.Find(endpoint).ShouldNotBeNull().HeldUntil.ShouldBeNull();
+        next.Attempt.ShouldNotBeNull();
+        transport.SentCount.ShouldBe(2);
+    }
 
     [Fact]
     public async Task AttemptAsync_GivenAnOpenCircuit_DefersTheDeliveryUntilItReopens()
@@ -314,7 +360,7 @@ public sealed class DeliveryWorkerTests
         completion.State.ShouldBe(DeliveryState.Pending);
         completion.Attempt.ShouldBeNull();
         completion.NextAttemptAt.ShouldNotBeNull();
-        completion.NextAttemptAt.Value.ShouldBeInRange(reopensAt.AddSeconds(0.5), reopensAt.AddSeconds(1.5));
+        completion.NextAttemptAt.Value.ShouldBe(reopensAt);
         transport.SentCount.ShouldBe(1);
     }
 

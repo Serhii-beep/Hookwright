@@ -20,7 +20,9 @@ namespace Hookwright.Dispatch;
 /// anyone works on it. A claim serves endpoints in turn and takes up the round where the last one
 /// stopped. It takes no more for an endpoint than the endpoint's circuit has room for, so that
 /// nothing is claimed only to be handed straight back, and it is woken when an endpoint that had
-/// no room has some again.
+/// no room has some again. Room that comes by the clock, when a rate limit lets another delivery
+/// start or a pause an endpoint asked for is over, wakes nobody, so no pause outlasts the first
+/// such moment.
 /// </remarks>
 public sealed class DeliveryClaimer
 {
@@ -34,6 +36,7 @@ public sealed class DeliveryClaimer
     private readonly ClaimPacing _pacing;
     private TaskCompletionSource _wake = NewWake();
     private WebhookEndpointId? _after;
+    private DateTimeOffset? _roomAt;
 
     /// <summary>
     /// Creates the claimer.
@@ -105,7 +108,7 @@ public sealed class DeliveryClaimer
                 try
                 {
                     int claimed = await ClaimAsync(requested, stoppingToken).ConfigureAwait(false);
-                    pause = _pacing.Next(claimed, _options.BatchSize);
+                    pause = Sooner(_pacing.Next(claimed, _options.BatchSize));
                 }
                 catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
                 {
@@ -164,6 +167,7 @@ public sealed class DeliveryClaimer
     {
         DateTimeOffset now = _time.GetUtcNow();
         ClaimRound round = new(_after, _options.MaxConnectionsPerEndpoint, _circuits.Room(now));
+        _roomAt = _circuits.RoomAt(now);
         ClaimedBatch batch = await _store
             .ClaimAsync(WorkerId, requested, _options.LeaseDuration, now, round, cancellationToken)
             .ConfigureAwait(false);
@@ -197,6 +201,23 @@ public sealed class DeliveryClaimer
             .Any(given => given.Count() >= round.Limits.GetValueOrDefault(given.Key, round.PerEndpoint)
                 && _circuits.Find(given.Key) is { } circuit
                 && circuit.Room(now) > 0);
+    }
+
+    private TimeSpan Sooner(TimeSpan pause)
+    {
+        if (_roomAt is not { } at)
+        {
+            return pause;
+        }
+
+        TimeSpan until = at - _time.GetUtcNow();
+
+        if (until >= pause)
+        {
+            return pause;
+        }
+
+        return until > TimeSpan.Zero ? TimeSpan.FromMilliseconds(Math.Ceiling(until.TotalMilliseconds)) : TimeSpan.Zero;
     }
 
     private async Task PauseAsync(TimeSpan pause, CancellationToken cancellationToken)
