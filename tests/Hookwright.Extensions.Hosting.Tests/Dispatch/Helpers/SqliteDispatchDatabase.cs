@@ -52,10 +52,12 @@ internal sealed class SqliteDispatchDatabase : IAsyncDisposable
         WebhookSecret secret,
         DateTimeOffset at,
         Func<int, string> payload,
-        CancellationToken token)
+        CancellationToken token,
+        int? rateLimitPerSecond = null)
     {
         Subscriber subscriber = Subscriber.Create($"org_{Guid.CreateVersion7():N}", null, at);
         WebhookEndpoint endpoint = WebhookEndpoint.Create(subscriber.Id, url, null, at);
+        endpoint.SetDeliverySettings(endpoint.PartitionMode, rateLimitPerSecond, at);
 
         await using (HookwrightDbContext context = CreateContext())
         {
@@ -116,6 +118,16 @@ internal sealed class SqliteDispatchDatabase : IAsyncDisposable
         return (
             await attempts.CountAsync(token),
             await attempts.CountAsync(attempt => attempt.Outcome == AttemptOutcome.Succeeded && attempt.ResponseStatusCode == 200, token));
+    }
+
+    public async Task<IReadOnlyList<DateTimeOffset>> AttemptTimesAsync(CancellationToken token)
+    {
+        await using HookwrightDbContext context = CreateContext();
+
+        return await context.Set<DeliveryAttempt>()
+            .OrderBy(attempt => attempt.AttemptedAt)
+            .Select(attempt => attempt.AttemptedAt)
+            .ToListAsync(token);
     }
 
     public async Task<WebhookEndpoint> FindEndpointAsync(WebhookEndpointId endpointId, CancellationToken token)
