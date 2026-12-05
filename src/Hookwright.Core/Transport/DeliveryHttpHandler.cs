@@ -33,7 +33,7 @@ public static class DeliveryHttpHandler
         {
             PooledConnectionLifetime = ConnectionLifetime,
             PooledConnectionIdleTimeout = ConnectionIdleTimeout,
-            MaxConnectionsPerServer = options.MaxConnectionsPerEndpoint,
+            MaxConnectionsPerServer = options.MaxConcurrency,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
             UseCookies = false,

@@ -12,9 +12,9 @@ public sealed class DeliveryHttpHandlerTests
     public void Create_Always_ConfiguresTheHandlerForStrangersServers()
     {
         using SocketsHttpHandler handler = DeliveryHttpHandler.Create(
-            new DeliveryOptions { MaxConnectionsPerEndpoint = 3 }, Guards.Strict());
+            new DeliveryOptions { MaxConcurrency = 12, MaxConnectionsPerEndpoint = 3 }, Guards.Strict());
 
-        handler.MaxConnectionsPerServer.ShouldBe(3);
+        handler.MaxConnectionsPerServer.ShouldBe(12);
         handler.AllowAutoRedirect.ShouldBeFalse();
         handler.UseCookies.ShouldBeFalse();
         handler.AutomaticDecompression.ShouldBe(DecompressionMethods.All);

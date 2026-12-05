@@ -32,9 +32,8 @@ public sealed class DeliveryOptions
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// The most connections open to one destination host, and so the most deliveries
-    /// in flight to one endpoint at once: a worker past that would only wait for a
-    /// connection, holding its place in the pool. Default 8.
+    /// The most deliveries in flight to one endpoint at once, and so the most connections
+    /// it is sent on. Endpoints that share a host each have their own. Default 8.
     /// </summary>
     public int MaxConnectionsPerEndpoint { get; set; } = 8;
 
