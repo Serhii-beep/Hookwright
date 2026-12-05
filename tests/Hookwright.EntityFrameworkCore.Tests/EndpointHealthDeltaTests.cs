@@ -145,7 +145,8 @@ public sealed class EndpointHealthDeltaTests
             SubscriberId = SubscriberId.New(),
             EndpointHealth = EndpointHealth.Healthy,
             ConsecutiveFailures = 0,
-            FailingSince = null
+            FailingSince = null,
+            RateLimitPerSecond = null
         };
     }
 }

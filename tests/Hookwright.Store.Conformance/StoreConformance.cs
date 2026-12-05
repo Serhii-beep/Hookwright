@@ -27,13 +27,15 @@ public abstract class StoreConformance : IAsyncLifetime
 
     protected static async Task<WebhookEndpoint> RegisterEndpointAsync(
         IStoreSession session,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? rateLimitPerSecond = null)
     {
         Subscriber subscriber = Subscriber.Create($"org_{Guid.CreateVersion7():N}", null, Now);
         await session.Subscribers.AddAsync(subscriber, cancellationToken);
 
         WebhookEndpoint endpoint = WebhookEndpoint.Create(
             subscriber.Id, new Uri("https://example.com/"), null, Now);
+        endpoint.SetDeliverySettings(endpoint.PartitionMode, rateLimitPerSecond, Now);
 
         await session.Endpoints.AddAsync(
             EndpointRegistration.Create(
@@ -47,9 +49,10 @@ public abstract class StoreConformance : IAsyncLifetime
     protected static async Task<WebhookEndpoint> SeedDueDeliveriesAsync(
         IStoreSession session,
         int count,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? rateLimitPerSecond = null)
     {
-        WebhookEndpoint endpoint = await RegisterEndpointAsync(session, cancellationToken);
+        WebhookEndpoint endpoint = await RegisterEndpointAsync(session, cancellationToken, rateLimitPerSecond);
 
         for (int i = 0; i < count; i++)
         {

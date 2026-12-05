@@ -18,7 +18,8 @@ internal static class TestDeliveries
         WebhookEndpointId endpointId,
         EndpointHealth health = EndpointHealth.Healthy,
         int consecutiveFailures = 0,
-        DateTimeOffset? failingSince = null)
+        DateTimeOffset? failingSince = null,
+        int? rateLimitPerSecond = null)
     {
         return new ClaimedDelivery
         {
@@ -35,7 +36,8 @@ internal static class TestDeliveries
             SubscriberId = SubscriberId.New(),
             EndpointHealth = health,
             ConsecutiveFailures = consecutiveFailures,
-            FailingSince = failingSince
+            FailingSince = failingSince,
+            RateLimitPerSecond = rateLimitPerSecond
         };
     }
 

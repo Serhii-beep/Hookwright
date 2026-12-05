@@ -40,6 +40,25 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
     }
 
     [Fact]
+    public async Task ClaimAsync_GivenAnEndpointWithARateLimit_CarriesItOnEveryDeliveryClaimedForIt()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        WebhookEndpoint unlimited = await SeedAsync(1);
+        WebhookEndpoint limited;
+
+        await using (IStoreSession session = OpenSession())
+        {
+            limited = await SeedDueDeliveriesAsync(session, 2, token, rateLimitPerSecond: 25);
+        }
+
+        await using IStoreSession worker = OpenSession();
+        IReadOnlyList<ClaimedDelivery> claimed = await worker.Deliveries.ClaimAsync("web-01:4242:a1b2c3", 10, Lease, Now, token);
+
+        claimed.Where(delivery => delivery.EndpointId == limited.Id).Select(delivery => delivery.RateLimitPerSecond).ShouldBe([25, 25]);
+        claimed.Single(delivery => delivery.EndpointId == unlimited.Id).RateLimitPerSecond.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task ClaimAsync_GivenSeveralEndpoints_ServesThemInTurnAndResumesWhereItStopped()
     {
         await SeedAsync(4);

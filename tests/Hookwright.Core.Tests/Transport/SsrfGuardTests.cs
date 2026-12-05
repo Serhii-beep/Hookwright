@@ -163,7 +163,8 @@ public sealed class SsrfGuardTests
             SubscriberId = SubscriberId.New(),
             EndpointHealth = EndpointHealth.Healthy,
             ConsecutiveFailures = 0,
-            FailingSince = null
+            FailingSince = null,
+            RateLimitPerSecond = null
         };
     }
 }

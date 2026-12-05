@@ -327,7 +327,8 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
                 SubscriberId = row.Endpoint.SubscriberId,
                 EndpointHealth = row.Endpoint.Health,
                 ConsecutiveFailures = row.Endpoint.ConsecutiveFailures,
-                FailingSince = row.Endpoint.FailingSince
+                FailingSince = row.Endpoint.FailingSince,
+                RateLimitPerSecond = row.Endpoint.RateLimitPerSecond
             })
         ];
     }

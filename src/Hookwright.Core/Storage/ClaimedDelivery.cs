@@ -85,4 +85,10 @@ public sealed class ClaimedDelivery
     /// while it is answering.
     /// </summary>
     public required DateTimeOffset? FailingSince { get; init; }
+
+    /// <summary>
+    /// The most deliveires the endpoint asked to be sent in any one second when the
+    /// delivery was claimed, or <see langword="null"/> if it has no rate limit.
+    /// </summary>
+    public required int? RateLimitPerSecond { get; init; }
 }

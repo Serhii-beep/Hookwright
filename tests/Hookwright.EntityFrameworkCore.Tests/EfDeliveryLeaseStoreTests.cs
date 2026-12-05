@@ -150,7 +150,8 @@ public sealed class EfDeliveryLeaseStoreTests
             SubscriberId = subscriber.Id,
             EndpointHealth = endpoint.Health,
             ConsecutiveFailures = endpoint.ConsecutiveFailures,
-            FailingSince = endpoint.FailingSince
+            FailingSince = endpoint.FailingSince,
+            RateLimitPerSecond = endpoint.RateLimitPerSecond
         };
 
         return (delivery, claimed);

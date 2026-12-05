@@ -517,7 +517,8 @@ public sealed class HttpDeliveryTransportTests : IDisposable
             SubscriberId = SubscriberId.New(),
             EndpointHealth = EndpointHealth.Healthy,
             ConsecutiveFailures = 0,
-            FailingSince = null
+            FailingSince = null,
+            RateLimitPerSecond = null
         };
     }
 
