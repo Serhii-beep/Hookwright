@@ -247,13 +247,31 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
     {
         ArgumentNullException.ThrowIfNull(completions);
 
-        List<WebhookEndpointId> answering = [];
+        IReadOnlyDictionary<WebhookEndpointId, EndpointHealthDelta> deltas = EndpointHealthDelta.From(completions);
+        WebhookEndpointId[] answering =
+        [
+            .. deltas.Where(delta => delta.Value.ClearsFailures).Select(delta => delta.Key)
+        ];
+        List<WebhookEndpointId> recovering = [];
 
-        foreach ((WebhookEndpointId endpointId, EndpointHealthDelta delta) in EndpointHealthDelta.From(completions))
+        if (answering.Length > 0)
+        {
+            recovering = await Enabled()
+                .Where(endpoint => answering.Contains(endpoint.Id)
+                    && (endpoint.ConsecutiveFailures > 0 || endpoint.FailingSince != null))
+                .Select(endpoint => endpoint.Id)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        foreach ((WebhookEndpointId endpointId, EndpointHealthDelta delta) in deltas.OrderBy(delta => delta.Key.Value))
         {
             if (delta.ClearsFailures)
             {
-                answering.Add(endpointId);
+                if (recovering.Contains(endpointId))
+                {
+                    await ClearFailuresAsync(endpointId, cancellationToken).ConfigureAwait(false);
+                }
             }
             else if (delta.Answered)
             {
@@ -263,11 +281,6 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
             {
                 await AddFailuresAsync(endpointId, delta, cancellationToken).ConfigureAwait(false);
             }
-        }
-
-        if (answering.Count > 0)
-        {
-            await ClearFailuresAsync([.. answering], cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -415,10 +428,10 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
         return Context.Set<WebhookEndpoint>().Where(endpoint => endpoint.Health != EndpointHealth.Disabled);
     }
 
-    private async Task ClearFailuresAsync(WebhookEndpointId[] endpointIds, CancellationToken cancellationToken)
+    private async Task ClearFailuresAsync(WebhookEndpointId endpointId, CancellationToken cancellationToken)
     {
         await Enabled()
-            .Where(endpoint => endpointIds.Contains(endpoint.Id))
+            .Where(endpoint => endpoint.Id == endpointId)
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(endpoint => endpoint.ConsecutiveFailures, 0)

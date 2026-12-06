@@ -767,6 +767,42 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
             .ShouldBe(new ReclaimedLeases("web-02:4242:a1b2c3", 1));
     }
 
+    [Fact]
+    public async Task CompleteAsync_GivenTwoWorkersReportingOnTheSameEndpointsInOppositeOrders_WritesEveryBatch()
+    {
+        const int Batches = 150;
+
+        WebhookEndpoint one = await SeedAsync(20);
+        WebhookEndpoint other = await SeedAsync(20);
+        using CancellationTokenSource patience = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        patience.CancelAfter(TimeSpan.FromMinutes(1));
+        CancellationToken token = patience.Token;
+
+        await Task.WhenAll(Enumerable.Range(0, 2).Select(number => Task.Run(
+            async () =>
+            {
+                string worker = $"worker-{number}";
+
+                await using IStoreSession session = OpenSession();
+
+                for (int i = 0; i < Batches; i++)
+                {
+                    ClaimedBatch batch = await session.Deliveries.ClaimAsync(
+                        worker, 2, Lease, Now, Round(perEndpoint: 1), token);
+                    batch.Deliveries.Count.ShouldBe(2);
+
+                    IEnumerable<ClaimedDelivery> reported = number == 0 ? batch.Deliveries : batch.Deliveries.Reverse();
+
+                    await session.Deliveries.CompleteAsync(worker, [.. reported.Select(claimed => Failure(claimed, Now, Now))], token);
+                }
+            },
+            token)));
+
+        (await FindAsync(one.Id)).ConsecutiveFailures.ShouldBe(2 * Batches);
+        (await FindAsync(other.Id)).ConsecutiveFailures.ShouldBe(2 * Batches);
+    }
+
     private async Task<WebhookEndpoint> SeedAsync(int count)
     {
         await using IStoreSession session = OpenSession();
@@ -822,7 +858,12 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
 
     private static DeliveryCompletion Failure(ClaimedDelivery claimed, DateTimeOffset at)
     {
-        return Completion(claimed, new RetryDecision.Retry(at.AddMinutes(5)), at, AttemptOutcome.ServerError, 503);
+        return Failure(claimed, at, at.AddMinutes(5));
+    }
+
+    private static DeliveryCompletion Failure(ClaimedDelivery claimed, DateTimeOffset at, DateTimeOffset retryAt)
+    {
+        return Completion(claimed, new RetryDecision.Retry(retryAt), at, AttemptOutcome.ServerError, 503);
     }
 
     private static DeliveryCompletion Unsendable(ClaimedDelivery claimed, DateTimeOffset at)
