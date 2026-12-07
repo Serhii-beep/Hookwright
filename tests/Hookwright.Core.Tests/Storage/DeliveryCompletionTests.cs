@@ -10,7 +10,7 @@ public sealed class DeliveryCompletionTests
 {
     private static readonly DateTimeOffset Now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
-    private static ClaimedDelivery Claimed() => new()
+    private static ClaimedDelivery Claimed(string? partitionKey = null) => new()
     {
         DeliveryId = DeliveryId.New(),
         AttemptCount = 1,
@@ -26,7 +26,8 @@ public sealed class DeliveryCompletionTests
         EndpointHealth = EndpointHealth.Healthy,
         ConsecutiveFailures = 0,
         FailingSince = null,
-        RateLimitPerSecond = null
+        RateLimitPerSecond = null,
+        PartitionKey = partitionKey
     };
 
     private static DeliveryAttempt Attempt() => DeliveryAttempt.FromResponse(
@@ -143,6 +144,27 @@ public sealed class DeliveryCompletionTests
         completion.Attempt.ShouldBeSameAs(attempt);
         completion.GivesBackAttempt.ShouldBeFalse();
         completion.RetirementReason.ShouldBe("The endpoint has failed continuously since 2025-12-27.");
+    }
+
+    [Theory]
+    [InlineData("order-1", true)]
+    [InlineData(null, false)]
+    public void From_GivenADeliveryThatIsFinished_FreesItsPartitionIfItHasOne(string? partitionKey, bool frees)
+    {
+        ClaimedDelivery claimed = Claimed(partitionKey);
+
+        DeliveryCompletion.From(claimed, Attempt(), new RetryDecision.Succeeded(), Now).FreesPartition.ShouldBe(frees);
+        DeliveryCompletion.From(claimed, Attempt(), new RetryDecision.Exhausted(), Now).FreesPartition.ShouldBe(frees);
+        DeliveryCompletion.Cancelled(claimed, Now).FreesPartition.ShouldBe(frees);
+    }
+
+    [Fact]
+    public void From_GivenADeliveryThatReturnsToTheQueue_KeepsItsPartitionWaiting()
+    {
+        ClaimedDelivery claimed = Claimed("order-1");
+
+        DeliveryCompletion.From(claimed, Attempt(), new RetryDecision.Retry(Now.AddMinutes(5)), Now).FreesPartition.ShouldBeFalse();
+        DeliveryCompletion.Deferred(claimed, Now.AddMinutes(5)).FreesPartition.ShouldBeFalse();
     }
 
     [Fact]

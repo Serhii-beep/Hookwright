@@ -25,6 +25,12 @@ public sealed class WebhookEndpoint
     /// </summary>
     public const int MaxEventTypeFilters = 100;
 
+    /// <summary>
+    /// The partition every delivery to an endpoint in <see cref="PartitionMode.ByEndpoint"/>
+    /// shares. No event can name it, because an event's key is never empty.
+    /// </summary>
+    public const string SinglePartition = "";
+
     private readonly List<string> _eventTypeFilter = [];
 
     private WebhookEndpoint(
@@ -237,6 +243,25 @@ public sealed class WebhookEndpoint
         PartitionMode = partitionMode;
         RateLimitPerSecond = rateLimitPerSecond;
         Touch(now);
+    }
+
+    /// <summary>
+    /// The partition a delivery of <paramref name="webhookEvent"/> to this endpoint keeps
+    /// its place in, or <see langword="null"/> when it keeps none: the endpoint asks for
+    /// no order, or asks for it by key and the event has no key.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The endpoint's partition mode is not one this version knows.</exception>
+    public string? PartitionFor(WebhookEvent webhookEvent)
+    {
+        ArgumentNullException.ThrowIfNull(webhookEvent);
+
+        return PartitionMode switch
+        {
+            PartitionMode.None => null,
+            PartitionMode.ByKey => webhookEvent.PartitionKey,
+            PartitionMode.ByEndpoint => SinglePartition,
+            _ => throw new InvalidOperationException($"No partition is defined for partition mode {PartitionMode}.")
+        };
     }
 
     /// <summary>

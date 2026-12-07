@@ -341,7 +341,8 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
                 EndpointHealth = row.Endpoint.Health,
                 ConsecutiveFailures = row.Endpoint.ConsecutiveFailures,
                 FailingSince = row.Endpoint.FailingSince,
-                RateLimitPerSecond = row.Endpoint.RateLimitPerSecond
+                RateLimitPerSecond = row.Endpoint.RateLimitPerSecond,
+                PartitionKey = row.Delivery.PartitionKey
             })
         ];
     }

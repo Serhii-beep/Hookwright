@@ -26,7 +26,8 @@ public sealed class DeliveryCompletion
         DateTimeOffset? nextAttemptAt,
         DeliveryAttempt? attempt,
         bool givesBackAttempt,
-        string? retirementReason)
+        string? retirementReason,
+        bool freesPartition)
     {
         DeliveryId = deliveryId;
         EndpointId = endpointId;
@@ -36,6 +37,7 @@ public sealed class DeliveryCompletion
         Attempt = attempt;
         GivesBackAttempt = givesBackAttempt;
         RetirementReason = retirementReason;
+        FreesPartition = freesPartition;
     }
 
     /// <summary>
@@ -78,6 +80,12 @@ public sealed class DeliveryCompletion
     /// Why the endpoint should be disabled as well, or <see langword="null"/> when it should not.
     /// </summary>
     public string? RetirementReason { get; }
+
+    /// <summary>
+    /// Whether the delivery kept a place in a partition and is not finished, so that the next
+    /// delivery of the partition may go.
+    /// </summary>
+    public bool FreesPartition { get; }
 
     /// <summary>
     /// Translates a retry decision into the values a store writes.
@@ -190,6 +198,7 @@ public sealed class DeliveryCompletion
             nextAttemptAt,
             attempt,
             givesBackAttempt,
-            retirementReason);
+            retirementReason,
+            freesPartition: claimed.PartitionKey is not null && DeliveryStateMachine.IsTerminal(state));
     }
 }

@@ -164,7 +164,8 @@ public sealed class SsrfGuardTests
             EndpointHealth = EndpointHealth.Healthy,
             ConsecutiveFailures = 0,
             FailingSince = null,
-            RateLimitPerSecond = null
+            RateLimitPerSecond = null,
+            PartitionKey = null
         };
     }
 }

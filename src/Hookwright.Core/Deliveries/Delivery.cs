@@ -64,8 +64,8 @@ public sealed class Delivery
     public DateTimeOffset NextAttemptAt { get; private set; }
 
     /// <summary>
-    /// Copied from the event rather than joined because the claim query filters
-    /// on it and a join in the hottest query in the system would be expensive.
+    /// The partition this delivery keeps its place in, or <see langword="null"/> when it keeps
+    /// none. Within a partition of one endpoint, deliveries go one at a time, oldest first.
     /// </summary>
     public string? PartitionKey { get; }
 

@@ -151,7 +151,8 @@ public sealed class EfDeliveryLeaseStoreTests
             EndpointHealth = endpoint.Health,
             ConsecutiveFailures = endpoint.ConsecutiveFailures,
             FailingSince = endpoint.FailingSince,
-            RateLimitPerSecond = endpoint.RateLimitPerSecond
+            RateLimitPerSecond = endpoint.RateLimitPerSecond,
+            PartitionKey = delivery.PartitionKey
         };
 
         return (delivery, claimed);

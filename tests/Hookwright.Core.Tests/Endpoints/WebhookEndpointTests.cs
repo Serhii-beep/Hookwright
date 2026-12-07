@@ -1,4 +1,5 @@
 ﻿using Hookwright.Core.Endpoints;
+using Hookwright.Core.Events;
 using Hookwright.Core.Subscribers;
 
 namespace Hookwright.Core.Tests.Endpoints;
@@ -106,6 +107,31 @@ public sealed class WebhookEndpointTests
         WebhookEndpoint endpoint = CreateEndpoint();
 
         Should.Throw<ArgumentOutOfRangeException>(() => endpoint.SetDeliverySettings(PartitionMode.None, 0, Now));
+    }
+
+    [Theory]
+    [InlineData(PartitionMode.None, "order-1", null)]
+    [InlineData(PartitionMode.ByKey, "order-1", "order-1")]
+    [InlineData(PartitionMode.ByKey, null, null)]
+    [InlineData(PartitionMode.ByEndpoint, "order-1", WebhookEndpoint.SinglePartition)]
+    [InlineData(PartitionMode.ByEndpoint, null, WebhookEndpoint.SinglePartition)]
+    public void PartitionFor_Always_FollowsTheEndpointsModeAndTheEventsKey(PartitionMode mode, string? key, string? partition)
+    {
+        WebhookEndpoint endpoint = CreateEndpoint();
+        endpoint.SetDeliverySettings(mode, null, Now);
+        WebhookEvent published = WebhookEvent.Create(endpoint.SubscriberId, "order.created", "{}", Now, partitionKey: key);
+
+        endpoint.PartitionFor(published).ShouldBe(partition);
+    }
+
+    [Fact]
+    public void PartitionFor_GivenAModeItDoesNotKnow_Throws()
+    {
+        WebhookEndpoint endpoint = CreateEndpoint();
+        endpoint.SetDeliverySettings((PartitionMode)99, null, Now);
+        WebhookEvent published = WebhookEvent.Create(endpoint.SubscriberId, "order.created", "{}", Now);
+
+        Should.Throw<InvalidOperationException>(() => endpoint.PartitionFor(published));
     }
 
     [Fact]

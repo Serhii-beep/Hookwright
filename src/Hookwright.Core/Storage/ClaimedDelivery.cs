@@ -91,4 +91,11 @@ public sealed class ClaimedDelivery
     /// delivery was claimed, or <see langword="null"/> if it has no rate limit.
     /// </summary>
     public required int? RateLimitPerSecond { get; init; }
+
+    /// <summary>
+    /// The partition the delivery keeps its place in, or <see langword="null"/>
+    /// when it keeps none. While this delivery is unfinished, no later one of the
+    /// same partition and endpoint is claimed.
+    /// </summary>
+    public required string? PartitionKey { get; init; }
 }

@@ -19,7 +19,8 @@ internal static class TestDeliveries
         EndpointHealth health = EndpointHealth.Healthy,
         int consecutiveFailures = 0,
         DateTimeOffset? failingSince = null,
-        int? rateLimitPerSecond = null)
+        int? rateLimitPerSecond = null,
+        string? partitionKey = null)
     {
         return new ClaimedDelivery
         {
@@ -37,7 +38,8 @@ internal static class TestDeliveries
             EndpointHealth = health,
             ConsecutiveFailures = consecutiveFailures,
             FailingSince = failingSince,
-            RateLimitPerSecond = rateLimitPerSecond
+            RateLimitPerSecond = rateLimitPerSecond,
+            PartitionKey = partitionKey
         };
     }
 
