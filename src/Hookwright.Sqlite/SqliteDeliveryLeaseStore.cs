@@ -36,6 +36,26 @@ public sealed class SqliteDeliveryLeaseStore : EfDeliveryLeaseStore
     protected override IComparer<Guid> EndpointOrder => StoredOrder;
 
     /// <inheritdoc />
+    public override async Task<int> UnblockAsync(CancellationToken cancellationToken)
+    {
+        return await Context.Database
+            .ExecuteSqlAsync($"""
+                UPDATE hookwright_deliveries AS blocked
+                SET state = {(short)DeliveryState.Pending}
+                WHERE blocked.state = {(short)DeliveryState.Blocked}
+                    AND blocked.id = (
+                        SELECT first.id
+                        FROM hookwright_deliveries AS first
+                        WHERE first.endpoint_id = blocked.endpoint_id
+                            AND first.partition_key = blocked.partition_key
+                            AND first.state IN (0, 1, 6)
+                        ORDER BY first.created_at, first.id
+                        LIMIT 1)
+                """, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     protected override async Task<IReadOnlyList<TakenDelivery>> TakeAsync(
         string leaseOwner,
         int count,
@@ -117,6 +137,30 @@ public sealed class SqliteDeliveryLeaseStore : EfDeliveryLeaseStore
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
+    }
+
+    /// <inheritdoc />
+    protected override async Task BlockBehindAsync(IReadOnlyList<Guid> blocked, CancellationToken cancellationToken)
+    {
+        string ids = JsonSerializer.Serialize(blocked.Select(Stored));
+
+        await Context.Database
+            .ExecuteSqlAsync($"""
+                UPDATE hookwright_deliveries
+                SET state = {(short)DeliveryState.Blocked}
+                WHERE id IN (
+                    SELECT waiting.id
+                    FROM json_each({ids}) AS listed
+                    CROSS JOIN hookwright_deliveries AS known
+                    CROSS JOIN hookwright_deliveries AS waiting
+                    WHERE known.id = listed.value
+                        AND waiting.endpoint_id = known.endpoint_id
+                        AND waiting.partition_key = known.partition_key
+                        AND waiting.created_at > known.created_at
+                        AND waiting.state = 0
+                    LIMIT {BlockedAtOnce})
+                """, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc />

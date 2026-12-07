@@ -57,8 +57,9 @@ public interface IDeliveryLeaseStore
     /// A delivery that keeps a place in a partition is claimed only when no older delivery of that
     /// partition and endpoint is unfinished: one at a time, oldest first, by when they were created.
     /// A claim that comes to a delivery waiting behind another sets it aside as
-    /// <see cref="Deliveries.DeliveryState.Blocked"/>, so that later claims do not come to it
-    /// again. Deliveries with no partition are not held to any order.
+    /// <see cref="Deliveries.DeliveryState.Blocked"/>, along with deliveries that follow it in its
+    /// partition, so that later claims do not come to them again. Deliveries with no partition are
+    /// not held to any order.
     /// </para>
     /// </remarks>
     Task<ClaimedBatch> ClaimAsync(
@@ -115,4 +116,18 @@ public interface IDeliveryLeaseStore
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>How many deliveries were handed back.</returns>
     Task<int> ReleaseAsync(string leaseOwner, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns to the queue every delivery that was set aside behind another and now has nothing
+    /// unfinished ahead of it in its partition.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>How many deliveries were returned to the queue.</returns>
+    /// <remarks>
+    /// Finishing a delivery returns the next one of its partition, so this finds something only
+    /// when that step was lost: a process that died between writing a result and returning the next
+    /// delivery. It reads every delivery that is set aside, so it is for a slow timer and not for
+    /// the hot path.
+    /// </remarks>
+    Task<int> UnblockAsync(CancellationToken cancellationToken);
 }

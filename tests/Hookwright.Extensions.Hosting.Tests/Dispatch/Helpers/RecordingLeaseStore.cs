@@ -202,6 +202,11 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
         return Task.FromResult(ReleaseAnswer);
     }
 
+    public Task<int> UnblockAsync(CancellationToken cancellationToken)
+    {
+        return Task.FromResult(0);
+    }
+
     internal sealed record ClaimCall(string LeaseOwner, int BatchSize, TimeSpan LeaseDuration, DateTimeOffset Now);
 
     internal sealed record CompleteCall(string LeaseOwner, IReadOnlyList<DeliveryCompletion> Completions);

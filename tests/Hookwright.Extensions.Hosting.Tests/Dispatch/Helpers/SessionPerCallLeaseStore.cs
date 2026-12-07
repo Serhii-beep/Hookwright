@@ -51,6 +51,11 @@ internal sealed class SessionPerCallLeaseStore : IDeliveryLeaseStore
         return WithStoreAsync(store => store.ReleaseAsync(leaseOwner, now, cancellationToken));
     }
 
+    public Task<int> UnblockAsync(CancellationToken cancellationToken)
+    {
+        return WithStoreAsync(store => store.UnblockAsync(cancellationToken));
+    }
+
     private async Task<T> WithStoreAsync<T>(Func<IDeliveryLeaseStore, Task<T>> call)
     {
         await using HookwrightDbContext context = new(_options);

@@ -927,6 +927,36 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
     }
 
     [Fact]
+    public async Task ClaimAsync_GivenMoreWaitingInAPartitionThanItComesTo_SetsAllOfItAsideAtOnce()
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        List<DeliveryId> published = [];
+
+        for (int i = 0; i < 12; i++)
+        {
+            published.Add(await PublishAsync(endpoint, "order-1", Now.AddSeconds(i - 60)));
+        }
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using IStoreSession worker = OpenSession();
+        ClaimedBatch first = await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, Round(perEndpoint: 3), token);
+        ClaimedBatch second = await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, Round(perEndpoint: 3), token);
+
+        first.Deliveries.ShouldHaveSingleItem().DeliveryId.ShouldBe(published[0]);
+        first.Blocked.ShouldBe(2);
+        second.Deliveries.ShouldBeEmpty();
+        second.Blocked.ShouldBe(0);
+
+        await worker.Deliveries.CompleteAsync(
+            Worker, [Completion(first.Deliveries[0], new RetryDecision.Succeeded(), Now)], token);
+
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token))
+            .ShouldHaveSingleItem()
+            .DeliveryId.ShouldBe(published[1]);
+    }
+
+    [Fact]
     public async Task ClaimAsync_GivenABatchSpentOnSettingAside_StillSaysWhereTheRoundResumes()
     {
         WebhookEndpoint[] endpoints = [await RegisterAsync(), await RegisterAsync()];
@@ -1075,6 +1105,48 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
                 .Select(claimed => claimed.DeliveryId)
                 .ShouldBe(expected);
         }
+    }
+
+    [Fact]
+    public async Task UnblockAsync_GivenADeliverySetAsideWithNothingUnfinishedAheadOfIt_ReturnsItToTheQueue()
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        DeliveryId stranded = await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1), blocked: true);
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using IStoreSession worker = OpenSession();
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldBeEmpty();
+
+        (await worker.Deliveries.UnblockAsync(token)).ShouldBe(1);
+
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token))
+            .ShouldHaveSingleItem()
+            .DeliveryId.ShouldBe(stranded);
+        (await worker.Deliveries.UnblockAsync(token)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task UnblockAsync_GivenADeliverySetAsideBehindAnUnfinishedOne_LeavesItWhereItIs()
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        DeliveryId oldest = await PublishAsync(endpoint, "order-1", Now.AddSeconds(-2));
+        DeliveryId waiting = await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1), blocked: true);
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using IStoreSession worker = OpenSession();
+        (await worker.Deliveries.UnblockAsync(token)).ShouldBe(0);
+
+        ClaimedDelivery claimed = (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldHaveSingleItem();
+        claimed.DeliveryId.ShouldBe(oldest);
+        (await worker.Deliveries.UnblockAsync(token)).ShouldBe(0);
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldBeEmpty();
+
+        await worker.Deliveries.CompleteAsync(
+            Worker, [Completion(claimed, new RetryDecision.Succeeded(), Now)], token);
+
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token))
+            .ShouldHaveSingleItem()
+            .DeliveryId.ShouldBe(waiting);
     }
 
     private async Task<WebhookEndpoint> SeedAsync(int count)

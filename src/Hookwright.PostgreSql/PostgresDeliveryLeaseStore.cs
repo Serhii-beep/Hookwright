@@ -30,6 +30,31 @@ public sealed class PostgresDeliveryLeaseStore : EfDeliveryLeaseStore
     protected override IComparer<Guid> EndpointOrder => Comparer<Guid>.Default;
 
     /// <inheritdoc />
+    public override async Task<int> UnblockAsync(CancellationToken cancellationToken)
+    {
+        return await Context.Database
+            .ExecuteSqlAsync($"""
+                UPDATE hookwright_deliveries AS d
+                SET state = {(short)DeliveryState.Pending}
+                FROM (
+                    SELECT blocked.id
+                    FROM hookwright_deliveries AS blocked
+                    WHERE blocked.state = {(short)DeliveryState.Blocked}
+                        AND blocked.id = (
+                            SELECT first.id
+                            FROM hookwright_deliveries AS first
+                            WHERE first.endpoint_id = blocked.endpoint_id
+                                AND first.partition_key = blocked.partition_key
+                                AND first.state IN (0, 1, 6)
+                            ORDER BY first.created_at, first.id
+                            LIMIT 1)
+                    FOR UPDATE SKIP LOCKED) AS freed
+                WHERE d.id = freed.id
+                """, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     protected override async Task<IReadOnlyList<TakenDelivery>> TakeAsync(
         string leaseOwner,
         int count,
@@ -98,6 +123,31 @@ public sealed class PostgresDeliveryLeaseStore : EfDeliveryLeaseStore
                 RETURNING d.id AS "Id", d.endpoint_id AS "EndpointId", due.blocked AS "Blocked"
                 """)
              .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    protected override async Task BlockBehindAsync(IReadOnlyList<Guid> blocked, CancellationToken cancellationToken)
+    {
+        Guid[] ids = [.. blocked];
+
+        await Context.Database
+            .ExecuteSqlAsync($"""
+                UPDATE hookwright_deliveries AS d
+                SET state = {(short)DeliveryState.Blocked}
+                FROM (
+                    SELECT waiting.id
+                    FROM hookwright_deliveries AS known
+                    INNER JOIN hookwright_deliveries AS waiting
+                        ON waiting.endpoint_id = known.endpoint_id
+                        AND waiting.partition_key = known.partition_key
+                        AND waiting.created_at > known.created_at
+                    WHERE known.id = ANY({ids})
+                        AND waiting.state = 0
+                    LIMIT {BlockedAtOnce}
+                    FOR UPDATE OF waiting SKIP LOCKED) AS behind
+                WHERE d.id = behind.id
+                """, cancellationToken)
             .ConfigureAwait(false);
     }
 

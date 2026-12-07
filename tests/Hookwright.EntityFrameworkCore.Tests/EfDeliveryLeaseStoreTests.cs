@@ -25,6 +25,11 @@ public sealed class EfDeliveryLeaseStoreTests
 
         protected override IComparer<Guid> EndpointOrder => Comparer<Guid>.Default;
 
+        public override Task<int> UnblockAsync(CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+
         protected override Task<IReadOnlyList<TakenDelivery>> TakeAsync(
             string leaseOwner,
             int count,
@@ -34,6 +39,11 @@ public sealed class EfDeliveryLeaseStoreTests
             Guid after,
             Guid upTo,
             CancellationToken cancellationToken)
+        {
+            throw new NotSupportedException();
+        }
+
+        protected override Task BlockBehindAsync(IReadOnlyList<Guid> blocked, CancellationToken cancellationToken)
         {
             throw new NotSupportedException();
         }

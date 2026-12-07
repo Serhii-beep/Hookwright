@@ -14,6 +14,13 @@ namespace Hookwright.EntityFrameworkCore.Stores;
 public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
 {
     /// <summary>
+    /// The most deliveries one claim sets aside beside the ones it came to. A partition
+    /// deeper than this is set aside over several claims, so that no claim is held up by
+    /// one long write.
+    /// </summary>
+    protected const int BlockedAtOnce = 1000;
+
+    /// <summary>
     /// Creates the store.
     /// </summary>
     protected EfDeliveryLeaseStore(DbContext context)
@@ -81,6 +88,7 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
 
         if (blocked.Length > 0)
         {
+            await BlockBehindAsync(blocked, cancellationToken).ConfigureAwait(false);
             await UnblockNextAsync(blocked, cancellationToken).ConfigureAwait(false);
         }
 
@@ -211,6 +219,9 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
             .ConfigureAwait(false);
     }
 
+    /// <inheritdoc />
+    public abstract Task<int> UnblockAsync(CancellationToken cancellationToken);
+
     /// <summary>
     /// Goes through due deliveries endpoint by endpoint in the database's order of endpoint ids,
     /// from the endpoint after <paramref name="after"/> as far as <paramref name="upTo"/>. A
@@ -236,6 +247,19 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
         Guid after,
         Guid upTo,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Sets aside, as <see cref="DeliveryState.Blocked"/>, deliveries still in the queue that share
+    /// a partition with one of <paramref name="blocked"/> and were created after it, up to
+    /// <see cref="BlockedAtOnce"/> of them. What follows a delivery that waits, waits as well.
+    /// </summary>
+    /// <param name="blocked">Deliveries a claim has just set aside.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <remarks>
+    /// Must not wait for a row another transaction holds. A delivery it cannot have now stays in
+    /// the queue, and the next claim that comes to it sets it aside.
+    /// </remarks>
+    protected abstract Task BlockBehindAsync(IReadOnlyList<Guid> blocked, CancellationToken cancellationToken);
 
     /// <summary>
     /// Returns to the queue the oldest unfinished delivery of each partition that one of

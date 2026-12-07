@@ -43,6 +43,26 @@ public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
     protected override IComparer<Guid> EndpointOrder => ServerOrder;
 
     /// <inheritdoc />
+    public override async Task<int> UnblockAsync(CancellationToken cancellationToken)
+    {
+        return await Context.Database
+            .ExecuteSqlAsync($"""
+                UPDATE blocked
+                SET state = {(short)DeliveryState.Pending}
+                FROM hookwright_deliveries AS blocked WITH (READPAST, ROWLOCK)
+                WHERE blocked.state = {(short)DeliveryState.Blocked}
+                    AND blocked.id = (
+                        SELECT TOP (1) first.id
+                        FROM hookwright_deliveries AS first WITH (READPAST)
+                        WHERE first.endpoint_id = blocked.endpoint_id
+                            AND first.partition_key = blocked.partition_key
+                            AND first.state IN (0, 1, 6)
+                        ORDER BY first.created_at, first.id)
+                """, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     protected override async Task<IReadOnlyList<TakenDelivery>> TakeAsync(
         string leaseOwner,
         int count,
@@ -112,6 +132,31 @@ public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
                 OPTION (MAXRECURSION 0)
                 """)
             .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    protected override async Task BlockBehindAsync(IReadOnlyList<Guid> blocked, CancellationToken cancellationToken)
+    {
+        string ids = JsonSerializer.Serialize(blocked);
+
+        await Context.Database
+            .ExecuteSqlAsync($"""
+                UPDATE waiting
+                SET state = {(short)DeliveryState.Blocked}
+                FROM hookwright_deliveries AS waiting WITH (READPAST, ROWLOCK)
+                WHERE waiting.state = 0
+                    AND waiting.id IN (
+                        SELECT TOP ({BlockedAtOnce}) behind.id
+                        FROM OPENJSON({ids}) WITH (id uniqueidentifier '$') AS listed
+                        INNER JOIN hookwright_deliveries AS known WITH (NOLOCK) ON known.id = listed.id
+                        INNER JOIN hookwright_deliveries AS behind WITH (READPAST)
+                            ON behind.endpoint_id = known.endpoint_id
+                            AND behind.partition_key = known.partition_key
+                            AND behind.created_at > known.created_at
+                        WHERE behind.state = 0
+                            AND behind.partition_key IS NOT NULL)
+                """, cancellationToken)
             .ConfigureAwait(false);
     }
 
