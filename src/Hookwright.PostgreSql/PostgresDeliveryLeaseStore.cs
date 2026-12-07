@@ -9,6 +9,12 @@ namespace Hookwright.PostgreSql;
 /// <summary>
 /// The PostgreSQL claim.
 /// </summary>
+/// <remarks>
+/// The two indexes over partitions each cover a delivery only while it is in certain states, and
+/// PostgreSQL uses such an index only where it can read those states in the statement. So the
+/// statements that rely on them name the states by number: 0 is pending, 1 in flight and 6
+/// blocked.
+/// </remarks>
 public sealed class PostgresDeliveryLeaseStore : EfDeliveryLeaseStore
 {
     /// <summary>
@@ -24,7 +30,7 @@ public sealed class PostgresDeliveryLeaseStore : EfDeliveryLeaseStore
     protected override IComparer<Guid> EndpointOrder => Comparer<Guid>.Default;
 
     /// <inheritdoc />
-    protected override async Task<IReadOnlyList<Guid>> TakeAsync(
+    protected override async Task<IReadOnlyList<TakenDelivery>> TakeAsync(
         string leaseOwner,
         int count,
         DateTimeOffset now,
@@ -40,7 +46,7 @@ public sealed class PostgresDeliveryLeaseStore : EfDeliveryLeaseStore
         int[] limits = [.. round.Limits.Select(limit => limit.Value)];
 
         return await Context.Database
-            .SqlQuery<Guid>($"""
+             .SqlQuery<TakenDelivery>($"""
                 WITH RECURSIVE lane AS (
                     (SELECT d.endpoint_id, d.next_attempt_at
                     FROM hookwright_deliveries AS d
@@ -61,10 +67,18 @@ public sealed class PostgresDeliveryLeaseStore : EfDeliveryLeaseStore
                         ORDER BY d.endpoint_id, d.next_attempt_at
                         LIMIT 1) AS following),
                 due AS (
-                    SELECT taken.id
+                    SELECT taken.id, taken.blocked
                     FROM lane
                     CROSS JOIN LATERAL (
-                        SELECT d.id
+                        SELECT d.id,
+                            d.partition_key IS NOT NULL AND d.id <> (
+                                SELECT first.id
+                                FROM hookwright_deliveries AS first
+                                WHERE first.endpoint_id = d.endpoint_id
+                                    AND first.partition_key = d.partition_key
+                                    AND first.state IN (0, 1, 6)
+                                ORDER BY first.created_at, first.id
+                                LIMIT 1) AS blocked
                         FROM hookwright_deliveries AS d
                         WHERE d.state = {(short)DeliveryState.Pending}
                             AND d.endpoint_id = lane.endpoint_id
@@ -75,15 +89,45 @@ public sealed class PostgresDeliveryLeaseStore : EfDeliveryLeaseStore
                     WHERE lane.next_attempt_at <= {dueBy}
                     LIMIT {count})
                 UPDATE hookwright_deliveries AS d
-                SET state = {(short)DeliveryState.InFlight},
-                    lease_owner = {leaseOwner},
-                    lease_expires_at = {expiresAt},
-                    attempt_count = d.attempt_count + 1
+                SET state = CASE WHEN due.blocked THEN {(short)DeliveryState.Blocked} ELSE {(short)DeliveryState.InFlight} END,
+                    lease_owner = CASE WHEN due.blocked THEN NULL ELSE {leaseOwner} END,
+                    lease_expires_at = CASE WHEN due.blocked THEN NULL ELSE {expiresAt} END,
+                    attempt_count = d.attempt_count + CASE WHEN due.blocked THEN 0 ELSE 1 END
                 FROM due
                 WHERE d.id = due.id
-                RETURNING d.id AS "Value"
+                RETURNING d.id AS "Id", d.endpoint_id AS "EndpointId", due.blocked AS "Blocked"
                 """)
-            .ToListAsync(cancellationToken)
+             .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    protected override async Task UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken)
+    {
+        Guid[] ids = [.. known];
+
+        await Context.Database
+            .ExecuteSqlAsync($"""
+                UPDATE hookwright_deliveries AS d
+                SET state = {(short)DeliveryState.Pending}
+                FROM (
+                    SELECT next.id
+                    FROM hookwright_deliveries AS next
+                    WHERE next.state = {(short)DeliveryState.Blocked}
+                        AND next.id = ANY(ARRAY(
+                            SELECT (
+                                SELECT first.id
+                                FROM hookwright_deliveries AS first
+                                WHERE first.endpoint_id = known.endpoint_id
+                                    AND first.partition_key = known.partition_key
+                                    AND first.state IN (0, 1, 6)
+                                ORDER BY first.created_at, first.id
+                                LIMIT 1)
+                            FROM hookwright_deliveries AS known
+                            WHERE known.id = ANY({ids})))
+                    FOR UPDATE SKIP LOCKED) AS freed
+                WHERE d.id = freed.id
+                """, cancellationToken)
             .ConfigureAwait(false);
     }
 

@@ -13,4 +13,12 @@ namespace Hookwright.Core.Storage;
 /// the next claim resumes after it. <see langword="null"/> when the claim went all the
 /// way round, so that the next one starts a new round.
 /// </param>
-public sealed record ClaimedBatch(IReadOnlyList<ClaimedDelivery> Deliveries, WebhookEndpointId? ResumeAfter);
+public sealed record ClaimedBatch(IReadOnlyList<ClaimedDelivery> Deliveries, WebhookEndpointId? ResumeAfter)
+{
+    /// <summary>
+    /// How many deliveries the claim came to and set aside, because an older one of their
+    /// partition is unfinished. They took the place of deliveries the claim could have taken,
+    /// so a claim that set some aside may have left others due.
+    /// </summary>
+    public int Blocked { get; init; }
+}

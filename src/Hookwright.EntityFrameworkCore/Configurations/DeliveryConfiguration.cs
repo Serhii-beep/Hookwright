@@ -30,6 +30,16 @@ internal sealed class DeliveryConfiguration : IEntityTypeConfiguration<Delivery>
         builder.HasIndex(d => new { d.State, d.EndpointId, d.NextAttemptAt })
             .HasDatabaseName($"ix_{HookwrightTables.Deliveries}_state_endpoint_id_next_attempt_at");
 
+        // A partition's unfinished deliveries, oldest first.
+        builder.HasIndex(d => new { d.EndpointId, d.PartitionKey, d.CreatedAt, d.Id })
+            .HasFilter("partition_key IS NOT NULL AND state IN (0, 1, 6)")
+            .HasDatabaseName($"ix_{HookwrightTables.Deliveries}_partition_unfinished");
+
+        // A partition's deliveires still in the queue, oldest first.
+        builder.HasIndex(d => new { d.EndpointId, d.PartitionKey, d.CreatedAt })
+            .HasFilter("partition_key IS NOT NULL AND state = 0")
+            .HasDatabaseName($"ix_{HookwrightTables.Deliveries}_partition_pending");
+
         builder.HasIndex(d => new { d.EndpointId, d.CreatedAt })
             .IsDescending(false, true)
             .HasDatabaseName($"ix_{HookwrightTables.Deliveries}_endpoint_id_created_at");

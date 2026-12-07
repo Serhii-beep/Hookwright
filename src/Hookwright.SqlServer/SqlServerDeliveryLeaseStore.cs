@@ -12,6 +12,19 @@ namespace Hookwright.SqlServer;
 /// <summary>
 /// The SQL Server claim.
 /// </summary>
+/// <remarks>
+/// <para>
+/// The two indexes over partitions each cover a delivery only while it is in certain states, and
+/// SQL Server uses such an index only where it can read those states in the statement. So the
+/// statements that rely on them name the states by number: 0 is pending, 1 in flight and 6
+/// blocked.
+/// </para>
+/// <para>
+/// Looking for the oldest unfinished delivery of a partition passes over a row another
+/// transaction holds, rather than wait for it. A delivery still being published is not there
+/// yet, and one whose result is being written has had its turn.
+/// </para>
+/// </remarks>
 public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
 {
     private static readonly IComparer<Guid> ServerOrder = Comparer<Guid>.Create(
@@ -30,7 +43,7 @@ public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
     protected override IComparer<Guid> EndpointOrder => ServerOrder;
 
     /// <inheritdoc />
-    protected override async Task<IReadOnlyList<Guid>> TakeAsync(
+    protected override async Task<IReadOnlyList<TakenDelivery>> TakeAsync(
         string leaseOwner,
         int count,
         DateTimeOffset now,
@@ -44,7 +57,7 @@ public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
             round.Limits.Select(limit => new { Endpoint = limit.Key.Value, Most = limit.Value }));
 
         return await Context.Database
-            .SqlQuery<Guid>($"""
+            .SqlQuery<TakenDelivery>($"""
                 WITH lane AS (
                     SELECT first.endpoint_id, first.next_attempt_at
                     FROM (
@@ -66,7 +79,7 @@ public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
                             AND d.endpoint_id <= {upTo}) AS following
                     WHERE following.position = 1),
                 due AS (
-                    SELECT TOP ({count}) taken.id
+                    SELECT TOP ({count}) taken.id, taken.blocked
                     FROM lane
                     OUTER APPLY (
                         SELECT TOP (1) limited.most
@@ -74,7 +87,14 @@ public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
                             WITH (endpoint_id uniqueidentifier '$.Endpoint', most int '$.Most') AS limited
                         WHERE limited.endpoint_id = lane.endpoint_id) AS share
                     CROSS APPLY (
-                        SELECT TOP (COALESCE(share.most, {round.PerEndpoint})) d.id
+                        SELECT TOP (COALESCE(share.most, {round.PerEndpoint})) d.id,
+                            CASE WHEN d.partition_key IS NOT NULL AND d.id <> (
+                                SELECT TOP (1) first.id
+                                FROM hookwright_deliveries AS first WITH (READPAST)
+                                WHERE first.endpoint_id = d.endpoint_id
+                                    AND first.partition_key = d.partition_key
+                                    AND first.state IN (0, 1, 6)
+                                ORDER BY first.created_at, first.id) THEN 1 ELSE 0 END AS blocked
                         FROM hookwright_deliveries AS d WITH (READPAST, UPDLOCK, ROWLOCK)
                         WHERE d.state = {(short)DeliveryState.Pending}
                             AND d.endpoint_id = lane.endpoint_id
@@ -82,16 +102,56 @@ public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
                         ORDER BY d.next_attempt_at) AS taken
                     WHERE lane.next_attempt_at <= {now})
                 UPDATE d
-                SET state = {(short)DeliveryState.InFlight},
-                    lease_owner = {leaseOwner},
-                    lease_expires_at = {leaseExpiresAt},
-                    attempt_count = d.attempt_count + 1
-                OUTPUT inserted.id AS [Value]
+                SET state = CASE WHEN due.blocked = 1 THEN {(short)DeliveryState.Blocked} ELSE {(short)DeliveryState.InFlight} END,
+                    lease_owner = CASE WHEN due.blocked = 1 THEN NULL ELSE {leaseOwner} END,
+                    lease_expires_at = CASE WHEN due.blocked = 1 THEN NULL ELSE {leaseExpiresAt} END,
+                    attempt_count = d.attempt_count + 1 - due.blocked
+                OUTPUT inserted.id AS [Id], inserted.endpoint_id AS [EndpointId], CAST(due.blocked AS bit) AS [Blocked]
                 FROM hookwright_deliveries AS d
                 INNER JOIN due ON d.id = due.id
                 OPTION (MAXRECURSION 0)
                 """)
             .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    protected override async Task UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken)
+    {
+        string ids = JsonSerializer.Serialize(known);
+
+        await Context.Database
+            .ExecuteSqlAsync($"""
+                DECLARE @ids nvarchar(max) = {ids};
+                DECLARE @at int = 0;
+                DECLARE @count int = (SELECT COUNT(*) FROM OPENJSON(@ids));
+                DECLARE @endpoint uniqueidentifier;
+                DECLARE @partition nvarchar(200);
+                DECLARE @next uniqueidentifier;
+
+                WHILE @at < @count
+                BEGIN
+                    SELECT @endpoint = known.endpoint_id, @partition = known.partition_key
+                    FROM OPENJSON(@ids) AS listed
+                    INNER JOIN hookwright_deliveries AS known WITH (NOLOCK)
+                        ON known.id = CAST(listed.value AS uniqueidentifier)
+                    WHERE listed.[key] = @at;
+
+                    SET @next = (
+                        SELECT TOP (1) first.id
+                        FROM hookwright_deliveries AS first WITH (READPAST)
+                        WHERE first.endpoint_id = @endpoint
+                            AND first.partition_key = @partition
+                            AND first.state IN (0, 1, 6)
+                        ORDER BY first.created_at, first.id);
+
+                    UPDATE hookwright_deliveries
+                    SET state = {(short)DeliveryState.Pending}
+                    WHERE id = @next AND state = {(short)DeliveryState.Blocked};
+
+                    SET @at += 1;
+                END
+                """, cancellationToken)
             .ConfigureAwait(false);
     }
 

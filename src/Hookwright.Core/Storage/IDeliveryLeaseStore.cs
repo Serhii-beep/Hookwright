@@ -48,9 +48,18 @@ public interface IDeliveryLeaseStore
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The claimed deliveries, and where the next claim resumes the round.</returns>
     /// <remarks>
+    /// <para>
     /// No endpoint is served twice by one claim, and none is passed over while it has due deliveries
     /// and a share to give. What a claim costs follows the number of endpoints with deliveries
     /// waiting, never the depth of one endpoint's backlog.
+    /// </para>
+    /// <para>
+    /// A delivery that keeps a place in a partition is claimed only when no older delivery of that
+    /// partition and endpoint is unfinished: one at a time, oldest first, by when they were created.
+    /// A claim that comes to a delivery waiting behind another sets it aside as
+    /// <see cref="Deliveries.DeliveryState.Blocked"/>, so that later claims do not come to it
+    /// again. Deliveries with no partition are not held to any order.
+    /// </para>
     /// </remarks>
     Task<ClaimedBatch> ClaimAsync(
         string leaseOwner,
@@ -79,7 +88,8 @@ public interface IDeliveryLeaseStore
     /// ends the endpoint's run of failures. A retryable failure extends it and starts its clock
     /// if it was not running. The persisted health follows the count. An endpoint a completion
     /// asks to retire is disabled for the reason given, and the report names it unless it was
-    /// disabled already.
+    /// disabled already. When a delivery that kept a place in a partition is finished, the next
+    /// one of the partition, if it was set aside, is returned to the queue.
     /// </remarks>
     Task<CompletionReport> CompleteAsync(
         string leaseOwner,

@@ -65,10 +65,10 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
         DateTimeOffset leaseExpireAt = now + leaseDuration;
         Guid after = round.After?.Value ?? Guid.Empty;
 
-        IReadOnlyList<Guid> ahead = await TakeAsync(
+        IReadOnlyList<TakenDelivery> ahead = await TakeAsync(
             leaseOwner, batchSize, now, leaseExpireAt, round, after, Guid.AllBitsSet, cancellationToken)
             .ConfigureAwait(false);
-        IReadOnlyList<Guid> behind = [];
+        IReadOnlyList<TakenDelivery> behind = [];
 
         if (ahead.Count < batchSize && round.After is not null)
         {
@@ -77,10 +77,19 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
                 .ConfigureAwait(false);
         }
 
+        Guid[] blocked = [.. ahead.Concat(behind).Where(taken => taken.Blocked).Select(taken => taken.Id)];
+
+        if (blocked.Length > 0)
+        {
+            await UnblockNextAsync(blocked, cancellationToken).ConfigureAwait(false);
+        }
+
         IReadOnlyList<ClaimedDelivery> claimed = await ProjectClaimedAsync(
-            [.. ahead.Concat(behind).Select(DeliveryId.FromGuid)], now, cancellationToken)
+            [.. ahead.Concat(behind).Where(taken => !taken.Blocked).Select(taken => DeliveryId.FromGuid(taken.Id))],
+            now,
+            cancellationToken)
             .ConfigureAwait(false);
-        HashSet<Guid> wrapped = [.. behind];
+        HashSet<Guid> wrapped = [.. behind.Select(taken => taken.Id)];
 
         List<ClaimedDelivery> served =
         [
@@ -90,7 +99,7 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
                 .ThenBy(delivery => delivery.DeliveryId.Value)
         ];
 
-        return new ClaimedBatch(served, served.Count < batchSize ? null : served[^1].EndpointId);
+        return new ClaimedBatch(served, ResumeAfter(ahead, behind, batchSize)) { Blocked = blocked.Length };
     }
 
     /// <inheritdoc />
@@ -110,6 +119,7 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
         IDbContextTransaction? transaction = Context.Database.CurrentTransaction is null
             ? await Context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false)
             : null;
+        CompletionReport report;
 
         try
         {
@@ -125,7 +135,7 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            return new CompletionReport(applied, retired);
+            report = new CompletionReport(applied, retired);
         }
         finally
         {
@@ -134,6 +144,18 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
                 await transaction.DisposeAsync().ConfigureAwait(false);
             }
         }
+
+        Guid[] finished =
+        [
+            .. completions.Where(completion => completion.FreesPartition).Select(completion => completion.DeliveryId.Value)
+        ];
+
+        if (finished.Length > 0)
+        {
+            await UnblockNextAsync(finished, cancellationToken).ConfigureAwait(false);
+        }
+
+        return report;
     }
 
     /// <inheritdoc />
@@ -190,20 +212,22 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
     }
 
     /// <summary>
-    /// Leases due deliveries to <paramref name="leaseOwner"/>, taking them endpoint by endpoint in
-    /// the database's order of endpoint ids, from the endpoint after <paramref name="after"/> as far
-    /// as <paramref name="upTo"/>.
+    /// Goes through due deliveries endpoint by endpoint in the database's order of endpoint ids,
+    /// from the endpoint after <paramref name="after"/> as far as <paramref name="upTo"/>. A
+    /// delivery with no partition, or the oldest unfinished one of its partition, is leased to
+    /// <paramref name="leaseOwner"/>. One that has an older unfinished delivery of its partition
+    /// ahead of it is set aside as <see cref="DeliveryState.Blocked"/> instead.
     /// </summary>
     /// <param name="leaseOwner">The worker the deliveries are leased to.</param>
-    /// <param name="count">The most deliveries to take.</param>
+    /// <param name="count">The most deliveries to take or set aside.</param>
     /// <param name="now">The current instant: a delivery is due if its next attempt is no later.</param>
     /// <param name="leaseExpiresAt">When the leases lapse.</param>
     /// <param name="round">How many deliveries each endpoint may give.</param>
     /// <param name="after">The endpoint to start after, itself left out.</param>
     /// <param name="upTo">The last endpoint to serve.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>The ids of the deliveries taken.</returns>
-    protected abstract Task<IReadOnlyList<Guid>> TakeAsync(
+    /// <returns>The deliveries the walk came to, each taken or set aside.</returns>
+    protected abstract Task<IReadOnlyList<TakenDelivery>> TakeAsync(
         string leaseOwner,
         int count,
         DateTimeOffset now,
@@ -212,6 +236,18 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
         Guid after,
         Guid upTo,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns to the queue the oldest unfinished delivery of each partition that one of
+    /// <paramref name="known"/> belongs to, where that delivery was set aside.
+    /// </summary>
+    /// <param name="known">Deliveries whose partitions are looked at, finished or not.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <remarks>
+    /// Must not hold one delivery's row while it waits for another's: two of these run at once, by
+    /// two workers, over the same partitions in a different order.
+    /// </remarks>
+    protected abstract Task UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken);
 
     /// <summary>
     /// Writes each completion to its delivery for every delivery whose lease
@@ -355,6 +391,21 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
         }
 
         return failures >= EndpointCircuit.DegradeAfter ? EndpointHealth.Degraded : EndpointHealth.Healthy;
+    }
+
+    private WebhookEndpointId? ResumeAfter(
+        IReadOnlyList<TakenDelivery> ahead,
+        IReadOnlyList<TakenDelivery> behind,
+        int batchSize)
+    {
+        if (ahead.Count + behind.Count < batchSize)
+        {
+            return null;
+        }
+
+        IReadOnlyList<TakenDelivery> last = behind.Count > 0 ? behind : ahead;
+
+        return WebhookEndpointId.FromGuid(last.Select(taken => taken.EndpointId).Max(EndpointOrder));
     }
 
     private async Task<IReadOnlyDictionary<WebhookEndpointId, List<EndpointSecret>>> LoadSigningKeysAsync(

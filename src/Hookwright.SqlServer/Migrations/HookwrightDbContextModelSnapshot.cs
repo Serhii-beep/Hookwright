@@ -84,8 +84,16 @@ namespace Hookwright.SqlServer.Migrations
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_hookwright_deliveries_endpoint_id_created_at");
 
+                    b.HasIndex("EndpointId", "PartitionKey", "CreatedAt")
+                        .HasDatabaseName("ix_hookwright_deliveries_partition_pending")
+                        .HasFilter("partition_key IS NOT NULL AND state = 0");
+
                     b.HasIndex("State", "EndpointId", "NextAttemptAt")
                         .HasDatabaseName("ix_hookwright_deliveries_state_endpoint_id_next_attempt_at");
+
+                    b.HasIndex("EndpointId", "PartitionKey", "CreatedAt", "Id")
+                        .HasDatabaseName("ix_hookwright_deliveries_partition_unfinished")
+                        .HasFilter("partition_key IS NOT NULL AND state IN (0, 1, 6)");
 
                     b.ToTable("hookwright_deliveries", (string)null);
                 });

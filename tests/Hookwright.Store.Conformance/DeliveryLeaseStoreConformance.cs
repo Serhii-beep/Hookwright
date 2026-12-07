@@ -1,12 +1,17 @@
-﻿using Hookwright.Core.Configuration;
+﻿using System.Collections.Concurrent;
+
+using Hookwright.Core.Configuration;
 using Hookwright.Core.Deliveries;
 using Hookwright.Core.Endpoints;
+using Hookwright.Core.Events;
 using Hookwright.Core.Storage;
 
 namespace Hookwright.Store.Conformance;
 
 public abstract class DeliveryLeaseStoreConformance : StoreConformance
 {
+    private const string Worker = "web-01:4242:a1b2c3";
+
     private static readonly TimeSpan Lease = TimeSpan.FromSeconds(60);
 
     protected DeliveryLeaseStoreConformance(IStoreHarness harness)
@@ -803,11 +808,308 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
         (await FindAsync(other.Id)).ConsecutiveFailures.ShouldBe(2 * Batches);
     }
 
+    [Theory]
+    [InlineData("order-1")]
+    [InlineData(WebhookEndpoint.SinglePartition)]
+    public async Task ClaimAsync_GivenAPartition_TakesItsDeliveriesOneAtATimeOldestFirst(string partition)
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        DeliveryId first = await PublishAsync(endpoint, partition, Now.AddSeconds(-3));
+        DeliveryId second = await PublishAsync(endpoint, partition, Now.AddSeconds(-2));
+        DeliveryId third = await PublishAsync(endpoint, partition, Now.AddSeconds(-1));
+        CancellationToken token = TestContext.Current.CancellationToken;
+        List<DeliveryId> sent = [];
+
+        await using IStoreSession worker = OpenSession();
+
+        for (int i = 0; i < 3; i++)
+        {
+            ClaimedDelivery claimed = (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldHaveSingleItem();
+            (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldBeEmpty();
+
+            claimed.PartitionKey.ShouldBe(partition);
+            claimed.AttemptCount.ShouldBe(1);
+            sent.Add(claimed.DeliveryId);
+            await worker.Deliveries.CompleteAsync(
+                Worker, [Completion(claimed, new RetryDecision.Succeeded(), Now)], token);
+        }
+
+        sent.ShouldBe([first, second, third]);
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task CompleteAsync_GivenARetryInOnePartition_KeepsItsLaterDeliveriesWaitingWhileAnotherPartitionFlows()
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        DeliveryId[] failing =
+        [
+            await PublishAsync(endpoint, "failing", Now.AddSeconds(-6)),
+            await PublishAsync(endpoint, "failing", Now.AddSeconds(-4)),
+            await PublishAsync(endpoint, "failing", Now.AddSeconds(-2))
+        ];
+        DeliveryId[] flowing =
+        [
+            await PublishAsync(endpoint, "flowing", Now.AddSeconds(-5)),
+            await PublishAsync(endpoint, "flowing", Now.AddSeconds(-3)),
+            await PublishAsync(endpoint, "flowing", Now.AddSeconds(-1))
+        ];
+        CancellationToken token = TestContext.Current.CancellationToken;
+        DateTimeOffset retryAt = Now.AddMinutes(5);
+        List<DeliveryId> sent = [];
+
+        await using IStoreSession worker = OpenSession();
+        IReadOnlyList<ClaimedDelivery> heads = await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token);
+        heads.Select(claimed => claimed.DeliveryId).ShouldBe([failing[0], flowing[0]], ignoreOrder: true);
+        await worker.Deliveries.CompleteAsync(
+            Worker,
+            [
+                .. heads.Select(claimed => claimed.DeliveryId == failing[0]
+                    ? Completion(claimed, new RetryDecision.Retry(retryAt), Now, AttemptOutcome.ServerError, 503)
+                    : Completion(claimed, new RetryDecision.Succeeded(), Now))
+            ],
+            token);
+
+        for (DateTimeOffset now = Now; now <= retryAt.AddMinutes(2); now = now.AddMinutes(1))
+        {
+            foreach (ClaimedDelivery claimed in await worker.Deliveries.ClaimAsync(Worker, 10, Lease, now, token))
+            {
+                sent.Add(claimed.DeliveryId);
+                await worker.Deliveries.CompleteAsync(
+                    Worker, [Completion(claimed, new RetryDecision.Succeeded(), now)], token);
+            }
+        }
+
+        sent.ShouldBe([flowing[1], flowing[2], failing[0], failing[1], failing[2]]);
+    }
+
+    [Fact]
+    public async Task ClaimAsync_GivenTheSameKeyOnTwoEndpoints_KeepsAnOrderForEach()
+    {
+        WebhookEndpoint one = await RegisterAsync();
+        WebhookEndpoint other = await RegisterAsync();
+        DeliveryId[] oldest =
+        [
+            await PublishAsync(one, "order-1", Now.AddSeconds(-4)),
+            await PublishAsync(other, "order-1", Now.AddSeconds(-3))
+        ];
+        await PublishAsync(one, "order-1", Now.AddSeconds(-2));
+        await PublishAsync(other, "order-1", Now.AddSeconds(-1));
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using IStoreSession worker = OpenSession();
+        IReadOnlyList<ClaimedDelivery> claimed = await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token);
+
+        claimed.Select(delivery => delivery.DeliveryId).ShouldBe(oldest, ignoreOrder: true);
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ClaimAsync_GivenDeliveriesWithNoPartitionBesideOnesWithOne_HoldsOnlyThePartitionToItsOrder()
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        DeliveryId[] free =
+        [
+            await PublishAsync(endpoint, null, Now.AddSeconds(-5)),
+            await PublishAsync(endpoint, null, Now.AddSeconds(-3)),
+            await PublishAsync(endpoint, null, Now.AddSeconds(-1))
+        ];
+        DeliveryId oldest = await PublishAsync(endpoint, "order-1", Now.AddSeconds(-4));
+        await PublishAsync(endpoint, "order-1", Now.AddSeconds(-2));
+
+        await using IStoreSession worker = OpenSession();
+        ClaimedBatch batch = await worker.Deliveries.ClaimAsync(
+            Worker, 10, Lease, Now, Round(perEndpoint: 10), TestContext.Current.CancellationToken);
+
+        batch.Deliveries.Select(delivery => delivery.DeliveryId).ShouldBe([.. free, oldest], ignoreOrder: true);
+        batch.Deliveries.Count(delivery => delivery.PartitionKey is null).ShouldBe(3);
+        batch.Blocked.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ClaimAsync_GivenABatchSpentOnSettingAside_StillSaysWhereTheRoundResumes()
+    {
+        WebhookEndpoint[] endpoints = [await RegisterAsync(), await RegisterAsync()];
+
+        foreach (WebhookEndpoint endpoint in endpoints)
+        {
+            await PublishAsync(endpoint, "order-1", Now.AddSeconds(-3));
+            await PublishAsync(endpoint, "order-1", Now.AddSeconds(-2));
+            await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1));
+        }
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using IStoreSession worker = OpenSession();
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, Round(perEndpoint: 1), token)).Deliveries.Count.ShouldBe(2);
+
+        ClaimedBatch first = await worker.Deliveries.ClaimAsync(Worker, 2, Lease, Now, Round(perEndpoint: 2), token);
+        ClaimedBatch second = await worker.Deliveries.ClaimAsync(
+            Worker, 2, Lease, Now, Round(perEndpoint: 2, after: first.ResumeAfter), token);
+
+        first.Deliveries.ShouldBeEmpty();
+        first.Blocked.ShouldBe(2);
+        second.Deliveries.ShouldBeEmpty();
+        second.Blocked.ShouldBe(2);
+        WebhookEndpointId[] resumed = [first.ResumeAfter.ShouldNotBeNull(), second.ResumeAfter.ShouldNotBeNull()];
+        resumed.ShouldBe(endpoints.Select(endpoint => endpoint.Id), ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task ClaimAsync_GivenADeliveryWaitingBehindOneLeftSetAside_ReturnsThatOneToTheQueue()
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        DeliveryId stranded = await PublishAsync(endpoint, "order-1", Now.AddSeconds(-2), blocked: true);
+        await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1));
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using IStoreSession worker = OpenSession();
+        ClaimedBatch first = await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, Round(perEndpoint: 10), token);
+
+        first.Deliveries.ShouldBeEmpty();
+        first.Blocked.ShouldBe(1);
+        (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token))
+            .ShouldHaveSingleItem()
+            .DeliveryId.ShouldBe(stranded);
+    }
+
+    [Fact]
+    public async Task ClaimAsync_GivenDeliveriesOfAPartitionCreatedAtOneInstant_StillTakesThemOneAtATime()
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        DeliveryId[] published =
+        [
+            await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1)),
+            await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1)),
+            await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1))
+        ];
+        CancellationToken token = TestContext.Current.CancellationToken;
+        List<DeliveryId> sent = [];
+
+        await using IStoreSession worker = OpenSession();
+
+        for (int i = 0; i < 3; i++)
+        {
+            ClaimedDelivery claimed = (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldHaveSingleItem();
+
+            sent.Add(claimed.DeliveryId);
+            await worker.Deliveries.CompleteAsync(
+                Worker, [Completion(claimed, new RetryDecision.Succeeded(), Now)], token);
+        }
+
+        sent.ShouldBe(published, ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task ClaimAsync_GivenPartitionsAndManyWorkersAtOnce_SendsEachInOrderAndNeverTwoOfOneAtOnce()
+    {
+        const int Partitions = 12;
+        const int Each = 12;
+        const int Workers = 8;
+
+        WebhookEndpoint[] endpoints = [await RegisterAsync(), await RegisterAsync(), await RegisterAsync()];
+        Dictionary<(WebhookEndpointId, string), List<DeliveryId>> published = [];
+
+        for (int i = 0; i < Each; i++)
+        {
+            for (int partition = 0; partition < Partitions; partition++)
+            {
+                WebhookEndpoint endpoint = endpoints[partition % endpoints.Length];
+                string key = $"order-{partition}";
+
+                if (!published.TryGetValue((endpoint.Id, key), out List<DeliveryId>? ids))
+                {
+                    published[(endpoint.Id, key)] = ids = [];
+                }
+
+                ids.Add(await PublishAsync(endpoint, key, Now.AddSeconds((i * Partitions) + partition - 1000)));
+            }
+        }
+
+        using CancellationTokenSource patience = CancellationTokenSource.CreateLinkedTokenSource(
+            TestContext.Current.CancellationToken);
+        patience.CancelAfter(TimeSpan.FromMinutes(1));
+        CancellationToken token = patience.Token;
+        ConcurrentDictionary<(WebhookEndpointId, string), DeliveryId> inFlight = [];
+        ConcurrentQueue<ClaimedDelivery> sent = [];
+        int left = Partitions * Each;
+
+        await Task.WhenAll(Enumerable.Range(0, Workers).Select(number => Task.Run(
+            async () =>
+            {
+                string worker = $"worker-{number}";
+                ClaimedBatch batch = new([], null);
+
+                await using IStoreSession session = OpenSession();
+
+                while (Volatile.Read(ref left) > 0)
+                {
+                    batch = await session.Deliveries.ClaimAsync(
+                        worker, 4, Lease, Now, Round(perEndpoint: 2, after: batch.ResumeAfter), token);
+
+                    foreach (ClaimedDelivery claimed in batch.Deliveries)
+                    {
+                        inFlight.TryAdd((claimed.EndpointId, claimed.PartitionKey.ShouldNotBeNull()), claimed.DeliveryId)
+                            .ShouldBeTrue();
+                        sent.Enqueue(claimed);
+                    }
+
+                    foreach (ClaimedDelivery claimed in batch.Deliveries)
+                    {
+                        inFlight.TryRemove((claimed.EndpointId, claimed.PartitionKey.ShouldNotBeNull()), out _)
+                            .ShouldBeTrue();
+                    }
+
+                    await session.Deliveries.CompleteAsync(
+                        worker,
+                        [.. batch.Deliveries.Select(claimed => Completion(claimed, new RetryDecision.Succeeded(), Now))],
+                        token);
+                    Interlocked.Add(ref left, -batch.Deliveries.Count);
+                }
+            },
+            token)));
+
+        foreach (((WebhookEndpointId endpointId, string key), List<DeliveryId> expected) in published)
+        {
+            sent.Where(claimed => claimed.EndpointId == endpointId && claimed.PartitionKey == key)
+                .Select(claimed => claimed.DeliveryId)
+                .ShouldBe(expected);
+        }
+    }
+
     private async Task<WebhookEndpoint> SeedAsync(int count)
     {
         await using IStoreSession session = OpenSession();
 
         return await SeedDueDeliveriesAsync(session, count, TestContext.Current.CancellationToken);
+    }
+
+    private async Task<WebhookEndpoint> RegisterAsync()
+    {
+        await using IStoreSession session = OpenSession();
+
+        return await RegisterEndpointAsync(session, TestContext.Current.CancellationToken);
+    }
+
+    private async Task<DeliveryId> PublishAsync(
+        WebhookEndpoint endpoint,
+        string? partitionKey,
+        DateTimeOffset createdAt,
+        bool blocked = false)
+    {
+        await using IStoreSession session = OpenSession();
+        WebhookEvent published = WebhookEvent.Create(endpoint.SubscriberId, "order.created", "{}", createdAt);
+        Delivery delivery = Delivery.Create(published.Id, endpoint.Id, partitionKey, createdAt);
+
+        if (blocked)
+        {
+            delivery.Block();
+        }
+
+        session.Events.Append(EventPublication.Create(published, [delivery]));
+        await session.Events.CommitAsync(TestContext.Current.CancellationToken);
+
+        return delivery.Id;
     }
 
     private async Task<IReadOnlyList<WebhookEndpointId>> RoundOrderAsync()
