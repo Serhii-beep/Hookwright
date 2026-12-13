@@ -83,6 +83,116 @@ public sealed class CompletionWriterTests
     }
 
     [Fact]
+    public async Task RunAsync_GivenAnEndpointWhoseResultsLetADeliveryThrough_WritesItsNextResultsAtOnceUntilTheyLetNoneThrough()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        store.UnblockedAnswers.Enqueue(1);
+        SignallingTimeProvider time = new();
+        WebhookEndpointId endpoint = WebhookEndpointId.New();
+        CompletionWriter writer = CreateWriter(store, Options(batchSize: 10), time);
+
+        Task run = writer.RunAsync();
+
+        await writer.Completions.WriteAsync(Freeing(time, endpoint), token);
+        await time.TimerCreatedAsync(token);
+        store.Completions.ShouldBeEmpty();
+        time.Advance(CompletionWriter.Linger);
+        await store.NextCompleteAsync(token);
+
+        await writer.Completions.WriteAsync(Freeing(time, endpoint), token);
+        await store.NextCompleteAsync(token);
+        time.TimersCreated.ShouldBe(1);
+
+        await writer.Completions.WriteAsync(Freeing(time, endpoint), token);
+        await time.TimerCreatedAsync(token);
+        store.Completions.Count.ShouldBe(2);
+        time.Advance(CompletionWriter.Linger);
+        await store.NextCompleteAsync(token);
+
+        writer.Complete();
+        await run;
+    }
+
+    [Fact]
+    public async Task RunAsync_GivenAResultSomethingWaitsForThatComesDuringTheLinger_WritesWhatItHasAtOnce()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        store.UnblockedAnswers.Enqueue(1);
+        SignallingTimeProvider time = new();
+        WebhookEndpointId endpoint = WebhookEndpointId.New();
+        CompletionWriter writer = CreateWriter(store, Options(batchSize: 10), time);
+
+        Task run = writer.RunAsync();
+
+        await writer.Completions.WriteAsync(Freeing(time, endpoint), token);
+        await time.TimerCreatedAsync(token);
+        time.Advance(CompletionWriter.Linger);
+        await store.NextCompleteAsync(token);
+
+        await writer.Completions.WriteAsync(Completion(time), token);
+        await time.TimerCreatedAsync(token);
+        await writer.Completions.WriteAsync(Freeing(time, endpoint), token);
+
+        (await store.NextCompleteAsync(token)).Completions.Count.ShouldBe(2);
+
+        writer.Complete();
+        await run;
+    }
+
+    [Fact]
+    public async Task RunAsync_GivenAnEndpointWhoseResultsLetADeliveryThrough_StillLingersOverAnotherEndpointsResults()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        store.UnblockedAnswers.Enqueue(1);
+        SignallingTimeProvider time = new();
+        CompletionWriter writer = CreateWriter(store, Options(batchSize: 10), time);
+
+        Task run = writer.RunAsync();
+
+        await writer.Completions.WriteAsync(Freeing(time, WebhookEndpointId.New()), token);
+        await time.TimerCreatedAsync(token);
+        time.Advance(CompletionWriter.Linger);
+        await store.NextCompleteAsync(token);
+
+        await writer.Completions.WriteAsync(Freeing(time, WebhookEndpointId.New()), token);
+        await time.TimerCreatedAsync(token);
+        store.Completions.Count.ShouldBe(1);
+
+        time.Advance(CompletionWriter.Linger);
+        await store.NextCompleteAsync(token);
+
+        writer.Complete();
+        await run;
+    }
+
+    [Fact]
+    public async Task RunAsync_GivenResultsThatReturnedDeliveriesToTheQueue_SaysSoOnceTheyAreWritten()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        store.UnblockedAnswers.Enqueue(2);
+        SignallingTimeProvider time = new();
+        CompletionWriter writer = CreateWriter(store, Options(batchSize: 1), time);
+        int raised = 0;
+        writer.Unblocked += (_, _) => raised += store.Completions.Count;
+
+        Task run = writer.RunAsync();
+
+        await writer.Completions.WriteAsync(Freeing(time, WebhookEndpointId.New()), token);
+        await store.NextCompleteAsync(token);
+        await writer.Completions.WriteAsync(Freeing(time, WebhookEndpointId.New()), token);
+        await store.NextCompleteAsync(token);
+
+        writer.Complete();
+        await run;
+
+        raised.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task RunAsync_GivenResultsTheStoreDropped_CountsThemAndSaysSo()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
@@ -229,6 +339,13 @@ public sealed class CompletionWriterTests
     private static DeliveryCompletion Completion(FakeTimeProvider time)
     {
         return TestDeliveries.Completed(TestDeliveries.Claimed(time.GetUtcNow() + TimeSpan.FromSeconds(60)), time.GetUtcNow());
+    }
+
+    private static DeliveryCompletion Freeing(FakeTimeProvider time, WebhookEndpointId endpoint)
+    {
+        return TestDeliveries.Completed(
+            TestDeliveries.Claimed(time.GetUtcNow() + TimeSpan.FromSeconds(60), endpoint, partitionKey: "order-1"),
+            time.GetUtcNow());
     }
 
     private static CompletionWriter CreateWriter(

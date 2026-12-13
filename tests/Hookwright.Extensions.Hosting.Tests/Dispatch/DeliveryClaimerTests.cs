@@ -346,6 +346,31 @@ public sealed class DeliveryClaimerTests
     }
 
     [Fact]
+    public async Task RunAsync_GivenAClaimThatSetDeliveriesAside_ClaimsAgainWithoutPausingAndCountsThem()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        store.BlockedAnswers.Enqueue(3);
+        SignallingTimeProvider time = new();
+        DateTimeOffset start = time.GetUtcNow();
+        DeliveryClaimer claimer = CreateClaimer(store, Options(batchSize: 2), time);
+        using MetricProbe blocked = new("hookwright.deliveries.blocked");
+        using CancellationTokenSource stopping = new();
+
+        Task run = claimer.RunAsync(stopping.Token);
+
+        (await store.NextClaimAsync(token)).Now.ShouldBe(start);
+        (await store.NextClaimAsync(token)).Now.ShouldBe(start);
+        await time.TimerCreatedAsync(token);
+        time.TimersCreated.ShouldBe(1);
+
+        await stopping.CancelAsync();
+        await run;
+
+        blocked.Total.ShouldBe(3);
+    }
+
+    [Fact]
     public async Task RunAsync_GivenNothingDue_BacksOffFromTheFloorToThePollInterval()
     {
         CancellationToken token = TestContext.Current.CancellationToken;

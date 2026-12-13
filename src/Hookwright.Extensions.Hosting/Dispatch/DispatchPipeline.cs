@@ -43,6 +43,7 @@ public sealed class DispatchPipeline
         _worker = worker;
         _writer = writer;
         _concurrency = options.MaxConcurrency;
+        writer.Unblocked += (_, _) => claimer.Wake();
     }
 
     /// <summary>

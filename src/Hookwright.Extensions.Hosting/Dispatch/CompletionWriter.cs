@@ -13,12 +13,21 @@ namespace Hookwright.Dispatch;
 /// endpoints a batch disabled.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The channel the workers write to is bounded, two batches deep. A store that cannot
 /// keep up fills it, the workers stall on it, the claimer's buffer fills behind them,
 /// and the claimer stops claiming: backpressure reaches the database from the database,
 /// and nothing in between grows. The notifier is called here, after the write, once per
 /// endpoint the store says it disabled, so that an owner is told exactly once and only
 /// about a disabling that has landed.
+/// </para>
+/// <para>
+/// A batch that is not full waits <see cref="Linger"/> for company, with one exception. A
+/// partition's deliveries go one at a time, and the next cannot go until the result of the one
+/// before is written. So when results have returned a waiting delivery to the queue, the writer
+/// takes their endpoint to have more waiting, and writes its next results at once, until some of
+/// them return nothing.
+/// </para>
 /// </remarks>
 public sealed class CompletionWriter
 {
@@ -33,6 +42,7 @@ public sealed class CompletionWriter
     private readonly TimeProvider _time;
     private readonly ILogger<CompletionWriter> _logger;
     private readonly Channel<DeliveryCompletion> _completions;
+    private readonly HashSet<WebhookEndpointId> _handingOver = [];
 
     /// <summary>
     /// Creates the writer.
@@ -78,6 +88,12 @@ public sealed class CompletionWriter
     public string WorkerId { get; }
 
     /// <summary>
+    /// Raised when results have been written that returned waiting delvieries to the queue: they
+    /// can be claimed now, and could not a moment ago.
+    /// </summary>
+    public event EventHandler? Unblocked;
+
+    /// <summary>
     /// Where the workers queue their results.
     /// </summary>
     public ChannelWriter<DeliveryCompletion> Completions => _completions.Writer;
@@ -108,19 +124,22 @@ public sealed class CompletionWriter
         }
     }
 
-    private static void Take(ChannelReader<DeliveryCompletion> reader, List<DeliveryCompletion> batch, int batchSize)
+    private bool Take(ChannelReader<DeliveryCompletion> reader, List<DeliveryCompletion> batch)
     {
-        while (batch.Count < batchSize && reader.TryRead(out DeliveryCompletion? completion))
+        bool awaited = false;
+
+        while (batch.Count < _batchSize && reader.TryRead(out DeliveryCompletion? completion))
         {
             batch.Add(completion);
+            awaited |= completion.FreesPartition && _handingOver.Contains(completion.EndpointId);
         }
+
+        return awaited;
     }
 
     private async Task GatherAsync(ChannelReader<DeliveryCompletion> reader, List<DeliveryCompletion> batch)
     {
-        Take(reader, batch, _batchSize);
-
-        if (batch.Count >= _batchSize)
+        if (Take(reader, batch) || batch.Count >= _batchSize)
         {
             return;
         }
@@ -131,7 +150,10 @@ public sealed class CompletionWriter
         {
             while (batch.Count < _batchSize && await reader.WaitToReadAsync(linger.Token).ConfigureAwait(false))
             {
-                Take(reader, batch, _batchSize);
+                if (Take(reader, batch))
+                {
+                    return;
+                }
             }
         }
         catch (OperationCanceledException) when (linger.IsCancellationRequested)
@@ -164,6 +186,28 @@ public sealed class CompletionWriter
             // those deliveries now, and the attempt record says so.
             DispatchMetrics.Late.Add(batch.Count - report.Applied);
             DispatchLog.LateResults(_logger, WorkerId, report.Applied, batch.Count);
+        }
+
+        foreach (DeliveryCompletion completion in batch)
+        {
+            if (!completion.FreesPartition)
+            {
+                continue;
+            }
+
+            if (report.Unblocked > 0)
+            {
+                _handingOver.Add(completion.EndpointId);
+            }
+            else
+            {
+                _handingOver.Remove(completion.EndpointId);
+            }
+        }
+
+        if (report.Unblocked > 0)
+        {
+            Unblocked?.Invoke(this, EventArgs.Empty);
         }
 
         foreach (WebhookEndpoint endpoint in report.Retired)

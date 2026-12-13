@@ -22,7 +22,8 @@ namespace Hookwright.Dispatch;
 /// nothing is claimed only to be handed straight back, and it is woken when an endpoint that had
 /// no room has some again. Room that comes by the clock, when a rate limit lets another delivery
 /// start or a pause an endpoint asked for is over, wakes nobody, so no pause outlasts the first
-/// such moment.
+/// such moment. A claim that set deliveries aside, because they wait behind others of their
+/// partition, is followed by another at once: part of its turn went on them.
 /// </remarks>
 public sealed class DeliveryClaimer
 {
@@ -107,8 +108,17 @@ public sealed class DeliveryClaimer
 
                 try
                 {
-                    int claimed = await ClaimAsync(requested, stoppingToken).ConfigureAwait(false);
-                    pause = Sooner(_pacing.Next(claimed, _options.BatchSize));
+                    ClaimedBatch batch = await ClaimAsync(requested, stoppingToken).ConfigureAwait(false);
+
+                    if (batch.Blocked > 0)
+                    {
+                        _pacing.Reset();
+                        pause = TimeSpan.Zero;
+                    }
+                    else
+                    {
+                        pause = Sooner(_pacing.Next(batch.Deliveries.Count, _options.BatchSize));
+                    }
                 }
                 catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
                 {
@@ -163,7 +173,7 @@ public sealed class DeliveryClaimer
         return new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private async Task<int> ClaimAsync(int requested, CancellationToken cancellationToken)
+    private async Task<ClaimedBatch> ClaimAsync(int requested, CancellationToken cancellationToken)
     {
         DateTimeOffset now = _time.GetUtcNow();
         ClaimRound round = new(_after, _options.MaxConnectionsPerEndpoint, _circuits.Room(now));
@@ -191,7 +201,12 @@ public sealed class DeliveryClaimer
             DispatchLog.Claimed(_logger, WorkerId, batch.Deliveries.Count);
         }
 
-        return batch.Deliveries.Count;
+        if (batch.Blocked > 0)
+        {
+            DispatchMetrics.Blocked.Add(batch.Blocked);
+        }
+
+        return batch;
     }
 
     private bool HasRoomAgain(ClaimedBatch batch, ClaimRound round, DateTimeOffset now)

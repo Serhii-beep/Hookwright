@@ -31,6 +31,10 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
 
     public Queue<IReadOnlyList<WebhookEndpoint>> RetiredAnswers { get; } = new();
 
+    public Queue<int> BlockedAnswers { get; } = new();
+
+    public Queue<int> UnblockedAnswers { get; } = new();
+
     public Exception? NextClaimFailure { get; set; }
 
     public Exception? NextCompleteFailure { get; set; }
@@ -144,7 +148,10 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
             }
         }
 
-        return new ClaimedBatch(taken, taken.Count < batchSize ? null : taken[^1].EndpointId);
+        return new ClaimedBatch(taken, taken.Count < batchSize ? null : taken[^1].EndpointId)
+        {
+            Blocked = BlockedAnswers.TryDequeue(out int blocked) ? blocked : 0
+        };
     }
 
 
@@ -173,7 +180,10 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
 
         return new CompletionReport(
               Math.Max(0, completions.Count - CompleteShortfall),
-              RetiredAnswers.TryDequeue(out IReadOnlyList<WebhookEndpoint>? retired) ? retired : []);
+              RetiredAnswers.TryDequeue(out IReadOnlyList<WebhookEndpoint>? retired) ? retired : [])
+        {
+            Unblocked = UnblockedAnswers.TryDequeue(out int unblocked) ? unblocked : 0
+        };
     }
 
     public Task<IReadOnlyList<ReclaimedLeases>> ReclaimExpiredLeasesAsync(DateTimeOffset now, CancellationToken cancellationToken)

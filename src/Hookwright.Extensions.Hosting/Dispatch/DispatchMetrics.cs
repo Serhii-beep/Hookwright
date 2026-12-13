@@ -31,6 +31,9 @@ public static class DispatchMetrics
     internal static readonly Counter<long> Released = Meter.CreateCounter<long>(
         "hookwright.leases.released", "{delivery}", "Deliveries handed back by a worker that stopped before starting them.");
 
+    internal static readonly Counter<long> Blocked = Meter.CreateCounter<long>(
+        "hookwright.deliveries.blocked", "{delivery}", "Deliveries a claim came to and set aside, because an older delivery of their partition was unfinished.");
+
     internal static readonly Counter<long> Attempted = Meter.CreateCounter<long>(
         "hookwright.deliveries.attempted", "{delivery}", "Attempts made, tagged with their outcome.");
 
