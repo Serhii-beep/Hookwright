@@ -161,11 +161,11 @@ public sealed class SqlServerDeliveryLeaseStore : EfDeliveryLeaseStore
     }
 
     /// <inheritdoc />
-    protected override async Task UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken)
+    protected override async Task<int> UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken)
     {
         string ids = JsonSerializer.Serialize(known);
 
-        await Context.Database
+        return await Context.Database
             .ExecuteSqlAsync($"""
                 DECLARE @ids nvarchar(max) = {ids};
                 DECLARE @at int = 0;

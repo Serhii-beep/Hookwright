@@ -160,7 +160,7 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
 
         if (finished.Length > 0)
         {
-            await UnblockNextAsync(finished, cancellationToken).ConfigureAwait(false);
+            report = report with { Unblocked = await UnblockNextAsync(finished, cancellationToken).ConfigureAwait(false) };
         }
 
         return report;
@@ -267,11 +267,12 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
     /// </summary>
     /// <param name="known">Deliveries whose partitions are looked at, finished or not.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>How many deliveries were returned to the queue.</returns>
     /// <remarks>
     /// Must not hold one delivery's row while it waits for another's: two of these run at once, by
     /// two workers, over the same partitions in a different order.
     /// </remarks>
-    protected abstract Task UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken);
+    protected abstract Task<int> UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken);
 
     /// <summary>
     /// Writes each completion to its delivery for every delivery whose lease

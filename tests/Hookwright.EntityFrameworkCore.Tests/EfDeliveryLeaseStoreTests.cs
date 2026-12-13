@@ -48,7 +48,7 @@ public sealed class EfDeliveryLeaseStoreTests
             throw new NotSupportedException();
         }
 
-        protected override Task UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken)
+        protected override Task<int> UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken)
         {
             throw new NotSupportedException();
         }

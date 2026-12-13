@@ -76,7 +76,10 @@ public interface IDeliveryLeaseStore
     /// <param name="leaseOwner">The worker reporting, used to prove the claims are still its own.</param>
     /// <param name="completions">The conclusions to apply.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
-    /// <returns>How many state changes were applied, and which endpoints were disabled.</returns>
+    /// <returns>
+    /// How many state changes were applied, and which endpoints were disabled, and how many waiting
+    /// deliveries were returned to the queue.
+    /// </returns>
     /// <remarks>
     /// A state change applies only while <paramref name="leaseOwner"/> still holds the
     /// lease. If a worker stalls long enough for its lease to lapse and another worker

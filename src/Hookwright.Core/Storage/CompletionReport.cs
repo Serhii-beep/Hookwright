@@ -10,4 +10,11 @@ namespace Hookwright.Core.Storage;
 /// The endpoints the batch disabled, so that their owners can be told. An endpoint that was already
 /// disabled is not listed.
 /// </param>
-public sealed record CompletionReport(int Applied, IReadOnlyList<WebhookEndpoint> Retired);
+public sealed record CompletionReport(int Applied, IReadOnlyList<WebhookEndpoint> Retired)
+{
+    /// <summary>
+    /// How many deliveries the batch returned to the queue: each had been set aside behind a
+    /// delivery that the batch finished.
+    /// </summary>
+    public int Unblocked { get; init; }
+}

@@ -884,6 +884,34 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
     }
 
     [Fact]
+    public async Task CompleteAsync_GivenDeliveriesWithOthersSetAsideBehindThem_SaysHowManyItReturnedToTheQueue()
+    {
+        WebhookEndpoint endpoint = await RegisterAsync();
+        await PublishAsync(endpoint, "order-1", Now.AddSeconds(-5));
+        await PublishAsync(endpoint, "order-1", Now.AddSeconds(-4));
+        await PublishAsync(endpoint, "order-2", Now.AddSeconds(-3));
+        await PublishAsync(endpoint, "order-2", Now.AddSeconds(-2));
+        DeliveryId alone = await PublishAsync(endpoint, "order-3", Now.AddSeconds(-1));
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using IStoreSession worker = OpenSession();
+        IReadOnlyList<ClaimedDelivery> claimed = await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token);
+        claimed.Count.ShouldBe(3);
+
+        CompletionReport followed = await worker.Deliveries.CompleteAsync(
+            Worker,
+            [.. claimed.Where(delivery => delivery.DeliveryId != alone).Select(delivery => Completion(delivery, new RetryDecision.Succeeded(), Now))],
+            token);
+        CompletionReport unfollowed = await worker.Deliveries.CompleteAsync(
+            Worker,
+            [Completion(claimed.Single(delivery => delivery.DeliveryId == alone), new RetryDecision.Succeeded(), Now)],
+            token);
+
+        followed.Unblocked.ShouldBe(2);
+        unfollowed.Unblocked.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task ClaimAsync_GivenTheSameKeyOnTwoEndpoints_KeepsAnOrderForEach()
     {
         WebhookEndpoint one = await RegisterAsync();

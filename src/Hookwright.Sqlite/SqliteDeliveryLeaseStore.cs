@@ -164,11 +164,11 @@ public sealed class SqliteDeliveryLeaseStore : EfDeliveryLeaseStore
     }
 
     /// <inheritdoc />
-    protected override async Task UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken)
+    protected override async Task<int> UnblockNextAsync(IReadOnlyList<Guid> known, CancellationToken cancellationToken)
     {
         string ids = JsonSerializer.Serialize(known.Select(Stored));
 
-        await Context.Database
+        return await Context.Database
             .ExecuteSqlAsync($"""
                 UPDATE hookwright_deliveries
                 SET state = {(short)DeliveryState.Pending}
