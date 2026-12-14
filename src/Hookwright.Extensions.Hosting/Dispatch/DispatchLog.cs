@@ -23,6 +23,12 @@ internal static partial class DispatchLog
     [LoggerMessage(EventId = 11, Level = LogLevel.Error, Message = "Could not reclaim expired leases. The next attempt is in {Period}")]
     public static partial void ReapFailed(ILogger logger, Exception exception, TimeSpan period);
 
+    [LoggerMessage(EventId = 12, Level = LogLevel.Warning, Message = "Returned {Count} deliveries to the queue. They were set aside behind deliveries that have since finished, and nothing had let them through")]
+    public static partial void Unblocked(ILogger logger, int count);
+
+    [LoggerMessage(EventId = 13, Level = LogLevel.Error, Message = "Could not look for deliveries left set aside. The next attempt is in {Period}")]
+    public static partial void UnblockFailed(ILogger logger, Exception exception, TimeSpan period);
+
     [LoggerMessage(EventId = 20, Level = LogLevel.Debug, Message = "{WorkerId} attempted {DeliveryId}: {Outcome} in {Duration}")]
     public static partial void Attempted(ILogger logger, string workerId, DeliveryId deliveryId, AttemptOutcome outcome, TimeSpan duration);
 

@@ -83,6 +83,77 @@ public sealed class LeaseReaperTests
     }
 
     [Fact]
+    public async Task RunAsync_Always_LooksForStrandedDeliveriesOnTheFirstPassAndOnEveryFourthAfterIt()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        SignallingTimeProvider time = new();
+        LeaseReaper reaper = new(store, Options, time, new FakeLogger<LeaseReaper>());
+        using CancellationTokenSource stopping = new();
+
+        Task run = reaper.RunAsync(stopping.Token);
+        await store.NextReapAsync(token);
+        await store.NextUnblockAsync(token);
+
+        for (int pass = 2; pass <= 5; pass++)
+        {
+            time.Advance(reaper.Period);
+            await store.NextReapAsync(token);
+        }
+
+        await store.NextUnblockAsync(token);
+        await stopping.CancelAsync();
+        await run;
+
+        store.Calls.Count(call => call == "unblock").ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task UnblockAsync_GivenStrandedDeliveries_CountsThemAndSaysSo()
+    {
+        RecordingLeaseStore store = new();
+        store.StrandedAnswers.Enqueue(2);
+        FakeLogger<LeaseReaper> logger = new();
+        LeaseReaper reaper = new(store, Options, new SignallingTimeProvider(), logger);
+        using MetricProbe stranded = new("hookwright.deliveries.stranded");
+
+        (await reaper.UnblockAsync(TestContext.Current.CancellationToken)).ShouldBe(2);
+
+        stranded.Total.ShouldBe(2);
+        FakeLogRecord record = logger.Collector.GetSnapshot().ShouldHaveSingleItem();
+        record.Level.ShouldBe(LogLevel.Warning);
+        record.Message.ShouldBe(
+            "Returned 2 deliveries to the queue. They were set aside behind deliveries that have since finished, and nothing had let them through");
+    }
+
+    [Fact]
+    public async Task UnblockAsync_GivenNothingStranded_SaysNothing()
+    {
+        FakeLogger<LeaseReaper> logger = new();
+        LeaseReaper reaper = new(new RecordingLeaseStore(), Options, new SignallingTimeProvider(), logger);
+
+        (await reaper.UnblockAsync(TestContext.Current.CancellationToken)).ShouldBe(0);
+
+        logger.Collector.Count.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task UnblockAsync_GivenAStoreThatFails_LogsTheFailureAndLeavesItToTheNextLook()
+    {
+        InvalidOperationException failure = new("the database went away");
+        RecordingLeaseStore store = new() { NextUnblockFailure = failure };
+        FakeLogger<LeaseReaper> logger = new();
+        LeaseReaper reaper = new(store, Options, new SignallingTimeProvider(), logger);
+
+        (await reaper.UnblockAsync(TestContext.Current.CancellationToken)).ShouldBe(0);
+
+        FakeLogRecord record = logger.Collector.GetSnapshot().ShouldHaveSingleItem();
+        record.Level.ShouldBe(LogLevel.Error);
+        record.Exception.ShouldBeSameAs(failure);
+        record.Message.ShouldBe("Could not look for deliveries left set aside. The next attempt is in 00:00:08");
+    }
+
+    [Fact]
     public async Task RunAsync_GivenAStoreThatFails_LogsTheFailureAndTriesAgainNextPeriod()
     {
         CancellationToken token = TestContext.Current.CancellationToken;

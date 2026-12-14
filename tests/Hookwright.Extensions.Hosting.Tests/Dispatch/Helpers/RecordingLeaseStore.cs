@@ -14,6 +14,7 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
     private readonly Channel<ClaimCall> _claimed = Channel.CreateUnbounded<ClaimCall>();
     private readonly Channel<CompleteCall> _completed = Channel.CreateUnbounded<CompleteCall>();
     private readonly Channel<DateTimeOffset> _reaped = Channel.CreateUnbounded<DateTimeOffset>();
+    private readonly Channel<bool> _unblocked = Channel.CreateUnbounded<bool>();
 
     public List<ClaimCall> Claims { get; } = [];
 
@@ -35,11 +36,15 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
 
     public Queue<int> UnblockedAnswers { get; } = new();
 
+    public Queue<int> StrandedAnswers { get; } = new();
+
     public Exception? NextClaimFailure { get; set; }
 
     public Exception? NextCompleteFailure { get; set; }
 
     public Exception? NextReapFailure { get; set; }
+
+    public Exception? NextUnblockFailure { get; set; }
 
     public Task ClaimGate { get; set; } = Task.CompletedTask;
 
@@ -88,6 +93,11 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
     public Task<DateTimeOffset> NextReapAsync(CancellationToken cancellationToken)
     {
         return _reaped.Reader.ReadAsync(cancellationToken).AsTask().WaitAsync(Patience, cancellationToken);
+    }
+
+    public Task NextUnblockAsync(CancellationToken cancellationToken)
+    {
+        return _unblocked.Reader.ReadAsync(cancellationToken).AsTask().WaitAsync(Patience, cancellationToken);
     }
 
     public async Task<IReadOnlyList<ClaimedDelivery>> ClaimAsync(
@@ -214,7 +224,21 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
 
     public Task<int> UnblockAsync(CancellationToken cancellationToken)
     {
-        return Task.FromResult(0);
+        lock (_gate)
+        {
+            Calls.Add("unblock");
+        }
+
+        _unblocked.Writer.TryWrite(true);
+
+        if (NextUnblockFailure is { } failure)
+        {
+            NextUnblockFailure = null;
+
+            return Task.FromException<int>(failure);
+        }
+
+        return Task.FromResult(StrandedAnswers.TryDequeue(out int stranded) ? stranded : 0);
     }
 
     internal sealed record ClaimCall(string LeaseOwner, int BatchSize, TimeSpan LeaseDuration, DateTimeOffset Now);
