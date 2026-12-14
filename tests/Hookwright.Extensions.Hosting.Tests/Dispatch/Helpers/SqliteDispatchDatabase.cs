@@ -95,6 +95,23 @@ internal sealed class SqliteDispatchDatabase : IAsyncDisposable
         await events.CommitAsync(token);
     }
 
+    public async Task PublishAsync(
+        WebhookEndpoint endpoint,
+        IEnumerable<(string? Partition, string Payload, DateTimeOffset At)> published,
+        CancellationToken token)
+    {
+        await using HookwrightDbContext context = CreateContext();
+        EfEventStore events = new(context);
+
+        foreach ((string? partition, string payload, DateTimeOffset at) in published)
+        {
+            WebhookEvent webhookEvent = WebhookEvent.Create(endpoint.SubscriberId, "order.created", payload, at);
+            events.Append(EventPublication.Create(
+                webhookEvent, [Delivery.Create(webhookEvent.Id, endpoint.Id, partition, at)]));
+        }
+
+        await events.CommitAsync(token);
+    }
 
     public async Task<int> CountAsync(DeliveryState state, CancellationToken token)
     {
