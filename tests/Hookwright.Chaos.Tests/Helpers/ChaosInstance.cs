@@ -20,6 +20,7 @@ internal sealed class ChaosInstance : IAsyncDisposable
     private readonly SocketsHttpHandler _handler;
     private readonly HttpDeliveryTransport _transport;
     private Task _running = Task.CompletedTask;
+    private volatile bool _killed;
     private bool _stopped;
 
     private ChaosInstance(string workerId, ChaosLeaseStore store, SocketsHttpHandler handler, HttpDeliveryTransport transport)
@@ -33,6 +34,8 @@ internal sealed class ChaosInstance : IAsyncDisposable
     public string WorkerId { get; }
 
     public IReadOnlyCollection<Exception> StoreFailures => _store.Failures;
+
+    public bool Killed => _killed;
 
     public static ChaosInstance Start(
         string machine,
@@ -73,6 +76,13 @@ internal sealed class ChaosInstance : IAsyncDisposable
         return instance;
     }
 
+    public void Kill()
+    {
+        _killed = true;
+        _store.Kill();
+        _stopping.Cancel();
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_stopped)
@@ -86,6 +96,10 @@ internal sealed class ChaosInstance : IAsyncDisposable
         try
         {
             await _running;
+        }
+        catch (ObjectDisposedException) when (_killed)
+        {
+            // A dead instance hands nothing back.
         }
         finally
         {

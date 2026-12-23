@@ -12,6 +12,7 @@ internal sealed class ChaosLeaseStore : IDeliveryLeaseStore
     private readonly ChaosDatabase _database;
     private readonly DbContextOptions<HookwrightDbContext> _options;
     private readonly ConcurrentQueue<Exception> _failures = new();
+    private volatile bool _killed;
 
     public ChaosLeaseStore(ChaosDatabase database, DbContextOptions<HookwrightDbContext> options)
     {
@@ -20,6 +21,11 @@ internal sealed class ChaosLeaseStore : IDeliveryLeaseStore
     }
 
     public IReadOnlyCollection<Exception> Failures => _failures;
+
+    public void Kill()
+    {
+        _killed = true;
+    }
 
     public Task<IReadOnlyList<ClaimedDelivery>> ClaimAsync(
         string leaseOwner,
@@ -68,13 +74,19 @@ internal sealed class ChaosLeaseStore : IDeliveryLeaseStore
 
     private async Task<T> CallAsync<T>(Func<IDeliveryLeaseStore, Task<T>> call, CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(_killed, this);
+
         try
         {
             await using HookwrightDbContext context = new(_options);
+            T answer = await call(_database.LeaseStore(context));
 
-            return await call(_database.LeaseStore(context));
+            // A call the instance died in the middle of may have reached the database. Its answer reached nobody.
+            ObjectDisposedException.ThrowIf(_killed, this);
+
+            return answer;
         }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (!_killed && !cancellationToken.IsCancellationRequested)
         {
             _failures.Enqueue(exception);
 

@@ -10,6 +10,8 @@ public abstract class ChaosScenarios : IAsyncLifetime
 {
     private static readonly TimeSpan Steady = TimeSpan.FromSeconds(60);
 
+    private static readonly TimeSpan Short = TimeSpan.FromSeconds(4);
+
     private static readonly RetrySchedule Schedule = new(Enumerable.Repeat(TimeSpan.FromMilliseconds(500), 30), jitterFactor: 0);
 
     private static readonly CircuitOptions Circuit = new()
@@ -195,6 +197,35 @@ public abstract class ChaosScenarios : IAsyncLifetime
         run.Metrics["hookwright.deliveries.stale"].ShouldBe(0);
     }
 
+    [Fact]
+    public async Task Instance_GivenItIsKilledWithWorkInHand_LosesNothingAndTheOthersKeepEveryPartitionInOrder()
+    {
+        const int Events = 160;
+        const int Partitions = 4;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using ChaosRun run = new(Database, Delivery(Short), Circuit, Schedule);
+        HostileEndpointServer endpoint = await run.ListenAsync(
+            PartitionMode.ByKey, TimeSpan.FromMilliseconds(40), _ => Reply.Accept, token);
+        await run.PublishAsync(endpoint, Enumerable.Range(0, Events).Select(i => Keyed(i, Partitions)), token);
+        ChaosInstance doomed = run.Start("web-01");
+
+        await run.UntilAsync(() => HoldsWorkAsync(doomed, token), "the doomed instance to hold work", token);
+        run.Start("web-02");
+        run.Start("web-03");
+        doomed.Kill();
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+
+        Say($"One of three instances was killed with work in hand: {endpoint.Arrivals.Count} requests for {Events} events in " +
+            $"{run.Took.TotalSeconds:F1} s, {run.Metrics["hookwright.leases.reclaimed"]} leases lapsed and were returned.");
+
+        violations.ShouldBeEmpty();
+        run.StoreFailures.ShouldBeEmpty();
+        run.Metrics["hookwright.leases.reclaimed"].ShouldBeGreaterThan(0);
+    }
+
     private protected abstract ChaosDatabase CreateDatabase();
 
     private static DeliveryOptions Delivery(TimeSpan lease, TimeSpan? poll = null)
@@ -210,6 +241,11 @@ public abstract class ChaosScenarios : IAsyncLifetime
         };
     }
 
+    private static Sent Keyed(int index, int partitions)
+    {
+        return new Sent(index % 2 == 0 ? $"order-{index / 2 % partitions}" : null, index, string.Empty);
+    }
+
     private static void ShouldHaveRunUndisturbed(ChaosRun run)
     {
         run.StoreFailures.ShouldBeEmpty();
@@ -221,5 +257,12 @@ public abstract class ChaosScenarios : IAsyncLifetime
     private static void Say(string what)
     {
         TestContext.Current.TestOutputHelper?.WriteLine(what);
+    }
+
+    private async Task<bool> HoldsWorkAsync(ChaosInstance instance, CancellationToken token)
+    {
+        IReadOnlyList<Delivery> deliveries = await Database.DeliveriesAsync(token);
+
+        return deliveries.Count(delivery => delivery.LeaseOwner == instance.WorkerId) >= 4;
     }
 }
