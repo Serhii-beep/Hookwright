@@ -25,6 +25,11 @@ internal abstract class ChaosDatabase : IAsyncDisposable
 
     public abstract IDeliveryLeaseStore LeaseStore(HookwrightDbContext context);
 
+    public virtual Task SeverAsync(CancellationToken token)
+    {
+        throw new NotSupportedException("This database has no server to cut its connections from.");
+    }
+
     public async Task CreateAsync(CancellationToken token)
     {
         await StartAsync();

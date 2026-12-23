@@ -6,6 +6,12 @@ namespace Hookwright.Chaos.Tests;
 [Trait("Requires", "Docker")]
 public sealed class PostgresChaos : ChaosScenarios
 {
+    [Fact]
+    public Task Database_GivenEverySessionCutAgainAndAgain_LosesNothing()
+    {
+        return SurvivesSeveredSessionsAsync();
+    }
+
     private protected override ChaosDatabase CreateDatabase()
     {
         return new PostgresChaosDatabase();

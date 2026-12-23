@@ -1,4 +1,6 @@
-﻿using Hookwright.Chaos.Tests.Helpers;
+﻿using System.Diagnostics;
+
+using Hookwright.Chaos.Tests.Helpers;
 using Hookwright.Core.Configuration;
 using Hookwright.Core.Deliveries;
 using Hookwright.Core.Endpoints;
@@ -282,6 +284,47 @@ public abstract class ChaosScenarios : IAsyncLifetime
         run.StoreFailures.Count.ShouldBe(Cut);
         lost.ShouldBeGreaterThan(0);
         endpoint.Arrivals.Count.ShouldBe(Events + lost);
+    }
+
+    private protected async Task SurvivesSeveredSessionsAsync()
+    {
+        const int Events = 200;
+        const int Partitions = 4;
+        const int Cuts = 10;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using ChaosRun run = new(Database, Delivery(Short), Circuit, Schedule);
+        HostileEndpointServer endpoint = await run.ListenAsync(
+            PartitionMode.ByKey, TimeSpan.FromMilliseconds(20), _ => Reply.Accept, token);
+        await run.PublishAsync(endpoint, Enumerable.Range(0, Events).Select(i => Keyed(i, Partitions)), token);
+        run.Start("web-01");
+        run.Start("web-02");
+
+        Stopwatch cutting = Stopwatch.StartNew();
+        int cuts = 0;
+
+        // The cutting ends before any lease can lapse. A reaper that lost its answer to a cut would
+        // have returned deliveries that nobody counted.
+        while (cutting.Elapsed < Short / 2 && (cuts < Cuts || run.StoreFailures.Count == 0))
+        {
+            await Task.Delay(100, token);
+            await Database.SeverAsync(token);
+            cuts++;
+        }
+
+        cutting.Stop();
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+        IEnumerable<string> failures = run.StoreFailures
+            .GroupBy(failure => failure.GetType().Name)
+            .Select(group => $"{group.Count()} {group.Key}");
+
+        Say($"Every session was cut {cuts} times in {cutting.Elapsed.TotalSeconds:F1} s. {string.Join(", ", failures)} from the store, {run.Metrics["hookwright.completions.lost"]} results lost, " +
+            $"{run.Metrics["hookwright.leases.reclaimed"]} leases lapsed, {endpoint.Arrivals.Count} requests for {Events} events in {run.Took.TotalSeconds:F1} s.");
+
+        violations.ShouldBeEmpty();
+        run.StoreFailures.ShouldNotBeEmpty();
     }
 
     private protected abstract ChaosDatabase CreateDatabase();
