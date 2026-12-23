@@ -10,6 +10,7 @@ using Hookwright.EntityFrameworkCore.Stores;
 using Hookwright.Signing;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Hookwright.Chaos.Tests.Helpers;
 
@@ -52,12 +53,12 @@ internal abstract class ChaosDatabase : IAsyncDisposable
         }
     }
 
-    public DbContextOptions<HookwrightDbContext> Options()
+    public DbContextOptions<HookwrightDbContext> Options(params IInterceptor[] interceptors)
     {
         DbContextOptionsBuilder<HookwrightDbContext> builder = new();
         Configure(builder);
 
-        return builder.Options;
+        return builder.AddInterceptors(interceptors).Options;
     }
 
     public async Task<WebhookEndpoint> RegisterAsync(Uri url, WebhookSecret secret, PartitionMode partitions, CancellationToken token)

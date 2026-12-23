@@ -226,6 +226,64 @@ public abstract class ChaosScenarios : IAsyncLifetime
         run.Metrics["hookwright.leases.reclaimed"].ShouldBeGreaterThan(0);
     }
 
+    [Fact]
+    public async Task Instance_GivenItDiesBetweenWritingAResultAndReturningTheNextDelivery_LeavesAPartitionTheSweepRecovers()
+    {
+        const int Events = 40;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using ChaosRun run = new(Database, Delivery(Short), Circuit, Schedule);
+        HostileEndpointServer endpoint = await run.ListenAsync(
+            PartitionMode.ByEndpoint, TimeSpan.FromMilliseconds(10), _ => Reply.Accept, token);
+        await run.PublishAsync(endpoint, Enumerable.Range(0, Events).Select(i => new Sent(null, i, string.Empty)), token);
+        run.Start("web-01");
+        run.Start("web-02");
+
+        await run.UntilAsync(() => Task.FromResult(endpoint.Arrivals.Count >= 5), "the partition to be under way", token);
+        run.KillWhoeverCommitsNext();
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+
+        Say($"An instance died as its results landed: {endpoint.Arrivals.Count} requests for {Events} events in {run.Took.TotalSeconds:F1} s, " +
+            $"{run.Metrics["hookwright.deliveries.stranded"]} found stranded by the sweep.");
+
+        violations.ShouldBeEmpty();
+        run.Killed.ShouldBe(1);
+        run.Metrics["hookwright.deliveries.stranded"].ShouldBeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task Database_GivenResultsCutOffBeforeTheirCommit_SendsThoseDeliveriesAgainAndLosesNone()
+    {
+        const int Events = 120;
+        const int Partitions = 3;
+        const int Cut = 2;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using ChaosRun run = new(Database, Delivery(Short), Circuit, Schedule);
+        HostileEndpointServer endpoint = await run.ListenAsync(
+            PartitionMode.ByKey, TimeSpan.FromMilliseconds(10), _ => Reply.Accept, token);
+        await run.PublishAsync(endpoint, Enumerable.Range(0, Events).Select(i => Keyed(i, Partitions)), token);
+        ChaosInstance instance = run.Start("web-01");
+
+        await run.UntilAsync(() => Task.FromResult(endpoint.Arrivals.Count >= 10), "results to be flowing", token);
+        instance.Commits.LoseNext(Cut);
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+        int lost = (int)run.Metrics["hookwright.completions.lost"];
+
+        Say($"{Cut} batches of results were cut off before their commit: {lost} results lost, " +
+            $"{run.Metrics["hookwright.leases.reclaimed"]} leases lapsed, {endpoint.Arrivals.Count} requests for {Events} events in {run.Took.TotalSeconds:F1} s.");
+
+        violations.ShouldBeEmpty();
+        instance.Commits.Lost.ShouldBe(Cut);
+        run.StoreFailures.Count.ShouldBe(Cut);
+        lost.ShouldBeGreaterThan(0);
+        endpoint.Arrivals.Count.ShouldBe(Events + lost);
+    }
+
     private protected abstract ChaosDatabase CreateDatabase();
 
     private static DeliveryOptions Delivery(TimeSpan lease, TimeSpan? poll = null)

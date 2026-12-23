@@ -23,15 +23,23 @@ internal sealed class ChaosInstance : IAsyncDisposable
     private volatile bool _killed;
     private bool _stopped;
 
-    private ChaosInstance(string workerId, ChaosLeaseStore store, SocketsHttpHandler handler, HttpDeliveryTransport transport)
+    private ChaosInstance(
+        string workerId,
+        ChaosLeaseStore store,
+        CommitFaults commits,
+        SocketsHttpHandler handler,
+        HttpDeliveryTransport transport)
     {
         WorkerId = workerId;
         _store = store;
+        Commits = commits;
         _handler = handler;
         _transport = transport;
     }
 
     public string WorkerId { get; }
+
+    public CommitFaults Commits { get; }
 
     public IReadOnlyCollection<Exception> StoreFailures => _store.Failures;
 
@@ -45,7 +53,8 @@ internal sealed class ChaosInstance : IAsyncDisposable
         RetrySchedule schedule,
         FakeLogCollector log)
     {
-        ChaosLeaseStore store = new(database, database.Options());
+        CommitFaults commits = new();
+        ChaosLeaseStore store = new(database, database.Options(commits));
         TimeProvider clock = TimeProvider.System;
         string workerId = WorkerIdentity.Create(machine, Environment.ProcessId);
         SsrfGuard guard = new(
@@ -68,7 +77,7 @@ internal sealed class ChaosInstance : IAsyncDisposable
             store, NullEndpointNotifier.Instance, delivery, workerId, clock, new FakeLogger<CompletionWriter>(log));
         DispatchPipeline pipeline = new(claimer, worker, writer, delivery);
         LeaseReaper reaper = new(store, delivery, clock, new FakeLogger<LeaseReaper>(log));
-        ChaosInstance instance = new(workerId, store, handler, transport);
+        ChaosInstance instance = new(workerId, store, commits, handler, transport);
 
         instance._running = Task.WhenAll(
             pipeline.RunAsync(instance._stopping.Token), reaper.RunAsync(instance._stopping.Token));

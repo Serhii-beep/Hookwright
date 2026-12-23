@@ -47,6 +47,8 @@ internal sealed class ChaosRun : IAsyncDisposable
 
     public IReadOnlyList<Exception> StoreFailures => [.. _instances.SelectMany(instance => instance.StoreFailures)];
 
+    public int Killed => _instances.Count(instance => instance.Killed);
+
     public async Task<HostileEndpointServer> ListenAsync(
         PartitionMode partitions,
         TimeSpan takes,
@@ -77,6 +79,24 @@ internal sealed class ChaosRun : IAsyncDisposable
         _instances.Add(instance);
 
         return instance;
+    }
+
+    public void KillWhoeverCommitsNext()
+    {
+        int toDie = 1;
+
+        foreach (ChaosInstance instance in _instances)
+        {
+            instance.Commits.AfterNext(() =>
+            {
+                if (Interlocked.Exchange(ref toDie, 0) == 1)
+                {
+                    instance.Kill();
+
+                    throw new IOException("The instance died as its commit landed.");
+                }
+            });
+        }
     }
 
     public async Task UntilAsync(Func<Task<bool>> condition, string what, CancellationToken token)
