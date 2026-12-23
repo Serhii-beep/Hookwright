@@ -73,6 +73,23 @@ internal static class Invariants
         return violations;
     }
 
+    public static int MostAtOnce(IReadOnlyList<Arrival> arrivals)
+    {
+        int atOnce = 0;
+        int most = 0;
+
+        foreach ((long _, int change) in arrivals
+            .SelectMany(arrival => new[] { (At: arrival.ArrivedAt, Change: 1), (At: arrival.FinishedAt, Change: -1) })
+            .OrderBy(edge => edge.At)
+            .ThenBy(edge => edge.Change))
+        {
+            atOnce += change;
+            most = Math.Max(most, atOnce);
+        }
+
+        return most;
+    }
+
     private static bool IsLost(Delivery delivery, Arrival[] seen, bool retired)
     {
         return delivery.State switch

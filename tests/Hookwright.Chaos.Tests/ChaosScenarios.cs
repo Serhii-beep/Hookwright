@@ -2,6 +2,7 @@
 using Hookwright.Core.Configuration;
 using Hookwright.Core.Deliveries;
 using Hookwright.Core.Endpoints;
+using Hookwright.Core.Storage;
 
 namespace Hookwright.Chaos.Tests;
 
@@ -84,6 +85,114 @@ public abstract class ChaosScenarios : IAsyncLifetime
 
             arrivals[i].Count().ShouldBeInRange(first.Failed ? 2 : 1, first.MayBeRepeated ? 2 : 1, $"event {i}, first answered {first.Reply}");
         }
+    }
+
+    [Fact]
+    public async Task Endpoint_GivenItAnswers410_IsDisabledOnceAndItsBacklogCancelledWhileAnotherIsServed()
+    {
+        const int Backlog = 400;
+        const int Others = 40;
+        const int GoneFrom = 10;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using ChaosRun run = new(Database, Delivery(Steady), Circuit, Schedule);
+        HostileEndpointServer gone = await run.ListenAsync(
+            PartitionMode.None,
+            TimeSpan.FromMilliseconds(20),
+            arrival => arrival.Sequence < GoneFrom ? Reply.Accept : Reply.Gone,
+            token);
+        HostileEndpointServer other = await run.ListenAsync(
+            PartitionMode.None, TimeSpan.FromMilliseconds(20), _ => Reply.Accept, token);
+        await run.PublishAsync(gone, Enumerable.Range(0, Backlog).Select(i => new Sent(null, i, string.Empty)), token);
+        await run.PublishAsync(other, Enumerable.Range(0, Others).Select(i => new Sent(null, i, string.Empty)), token);
+        run.Start("web-01");
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+        WebhookEndpoint retired = await Database.FindEndpointAsync(run.EndpointOf(gone).Id, token);
+        ILookup<DeliveryState, Delivery> toGone = (await Database.DeliveriesAsync(token))
+            .Where(delivery => delivery.EndpointId == retired.Id)
+            .ToLookup(delivery => delivery.State);
+
+        Say($"The endpoint said it was gone from request {GoneFrom} on, and was sent {gone.Arrivals.Count - GoneFrom} more before " +
+            $"the engine knew. {toGone[DeliveryState.Cancelled].Count()} were cancelled unsent. {run.Took.TotalSeconds:F1} s.");
+
+        violations.ShouldBeEmpty();
+        ShouldHaveRunUndisturbed(run);
+        retired.Health.ShouldBe(EndpointHealth.Disabled);
+        retired.DisabledReason.ShouldBe(DeliveryCompletion.GoneReason);
+        run.Metrics["hookwright.endpoints.disabled"].ShouldBe(1);
+        toGone[DeliveryState.Succeeded].Count().ShouldBe(GoneFrom - 1);
+        toGone[DeliveryState.Failed].Count().ShouldBe(gone.Arrivals.Count - (GoneFrom - 1));
+        toGone[DeliveryState.Cancelled].Count().ShouldBe(Backlog - gone.Arrivals.Count);
+        gone.Arrivals.Count.ShouldBeLessThan(Backlog / 2);
+        other.Arrivals.Count.ShouldBe(Others);
+    }
+
+    [Fact]
+    public async Task Endpoint_GivenAHundredFailuresBeforeItRecovers_IsProbedUntilItAnswersAndThenTakesEverything()
+    {
+        const int Failures = 100;
+        const int Events = 60;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using ChaosRun run = new(Database, Delivery(Steady, poll: TimeSpan.FromMilliseconds(20)), Circuit, Schedule);
+        HostileEndpointServer endpoint = await run.ListenAsync(
+            PartitionMode.None,
+            TimeSpan.FromMilliseconds(2),
+            arrival => arrival.Sequence <= Failures ? Reply.ServerError : Reply.Accept,
+            token);
+        await run.PublishAsync(endpoint, Enumerable.Range(0, Events).Select(i => new Sent(null, i, string.Empty)), token);
+        run.Start("web-01");
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+        WebhookEndpoint recovered = await Database.FindEndpointAsync(run.EndpointOf(endpoint).Id, token);
+
+        Say($"{Failures} failures and then {Events} events delivered, in {run.Took.TotalSeconds:F1} s. The circuit opened " +
+            $"{run.Metrics["hookwright.circuits.opened"]} times, failed probes included, and closed {run.Metrics["hookwright.circuits.closed"]}.");
+
+        violations.ShouldBeEmpty();
+        ShouldHaveRunUndisturbed(run);
+        endpoint.Arrivals.Count.ShouldBe(Failures + Events);
+        run.Metrics["hookwright.circuits.opened"].ShouldBeGreaterThanOrEqualTo(1);
+        run.Metrics["hookwright.circuits.closed"].ShouldBe(1);
+        recovered.Health.ShouldBe(EndpointHealth.Healthy);
+        recovered.ConsecutiveFailures.ShouldBe(0);
+        recovered.FailingSince.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Endpoint_GivenABurstOfAThousandWhileItIsSlow_TakesEachOnceWithinItsShareAndTheHeapStaysFlat()
+    {
+        const int Burst = 1_000;
+        const int Padding = 16 * 1024;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+        DeliveryOptions delivery = Delivery(Steady);
+        string padding = new('x', Padding);
+
+        await using ChaosRun run = new(Database, delivery, Circuit, Schedule);
+        HostileEndpointServer endpoint = await run.ListenAsync(
+            PartitionMode.None, TimeSpan.FromMilliseconds(20), _ => Reply.Accept, token);
+        run.Start("web-01");
+
+        foreach (int[] chunk in Enumerable.Range(0, Burst).Chunk(100))
+        {
+            await run.PublishAsync(endpoint, chunk.Select(i => new Sent(null, i, padding)), token);
+        }
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+        int mostAtOnce = Invariants.MostAtOnce(endpoint.Arrivals);
+
+        Say($"{Burst} events of {Padding >> 10} KB to an endpoint that takes 20 ms: {run.Took.TotalSeconds:F1} s, {mostAtOnce} at once " +
+            $"at most, the heap up {run.HeapGrowth >> 20} MB at its peak.");
+
+        violations.ShouldBeEmpty();
+        ShouldHaveRunUndisturbed(run);
+        endpoint.Arrivals.Select(arrival => arrival.Index).Order().ShouldBe(Enumerable.Range(0, Burst));
+        mostAtOnce.ShouldBeLessThanOrEqualTo(delivery.MaxConnectionsPerEndpoint);
+        run.Metrics["hookwright.deliveries.stale"].ShouldBe(0);
     }
 
     private protected abstract ChaosDatabase CreateDatabase();
