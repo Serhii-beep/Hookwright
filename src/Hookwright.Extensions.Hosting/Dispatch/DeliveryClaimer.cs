@@ -125,6 +125,12 @@ public sealed class DeliveryClaimer
                     pause = _pacing.Next(0, _options.BatchSize);
                     DispatchLog.ClaimFailed(_logger, exception, WorkerId, pause);
                 }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // The stop cut the claim short, and it did not end in a cancellation: SQL Server
+                    // reports a cancelled command as an error of its own.
+                    break;
+                }
 
                 if (pause > TimeSpan.Zero)
                 {

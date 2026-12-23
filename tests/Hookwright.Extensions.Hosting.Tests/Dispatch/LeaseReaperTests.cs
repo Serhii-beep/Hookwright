@@ -178,4 +178,19 @@ public sealed class LeaseReaperTests
         record.Exception.ShouldBeSameAs(failure);
         record.Message.ShouldBe("Could not reclaim expired leases. The next attempt is in 00:00:02");
     }
+
+    [Fact]
+    public async Task RunAsync_GivenAPassTheStopCutsShortWithAnErrorOfTheProvidersOwn_StopsQuietly()
+    {
+        RecordingLeaseStore store = new() { NextReapFailure = new InvalidOperationException("Operation cancelled by user.") };
+        FakeLogger<LeaseReaper> logger = new();
+        LeaseReaper reaper = new(store, Options, new SignallingTimeProvider(), logger);
+        using CancellationTokenSource stopping = new();
+        await stopping.CancelAsync();
+
+        await reaper.RunAsync(stopping.Token);
+
+        store.Reaps.Count.ShouldBe(1);
+        logger.Collector.Count.ShouldBe(0);
+    }
 }

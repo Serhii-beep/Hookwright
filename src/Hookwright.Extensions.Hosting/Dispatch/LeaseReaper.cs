@@ -72,6 +72,11 @@ public sealed class LeaseReaper
         {
 
         }
+        catch (Exception exception) when (stoppingToken.IsCancellationRequested && exception is not OperationCanceledException)
+        {
+            // The stop cut a pass short, and it did not end in a cancellation: SQL Server reports a
+            // cancelled command as an error of its own.
+        }
     }
 
     /// <summary>

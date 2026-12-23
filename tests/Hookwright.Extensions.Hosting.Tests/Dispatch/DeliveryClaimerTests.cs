@@ -524,6 +524,29 @@ public sealed class DeliveryClaimerTests
     }
 
     [Fact]
+    public async Task RunAsync_GivenAClaimTheStopCutsShortWithAnErrorOfTheProvidersOwn_StopsQuietlyAndCompletesDeliveries()
+    {
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        RecordingLeaseStore store = new()
+        {
+            ClaimGate = gate.Task,
+            ClaimCutShortAs = new InvalidOperationException("Operation cancelled by user.")
+        };
+        FakeLogger<DeliveryClaimer> logger = new();
+        DeliveryClaimer claimer = CreateClaimer(store, Options(batchSize: 2), new SignallingTimeProvider(), logger);
+        using CancellationTokenSource stopping = new();
+
+        Task run = claimer.RunAsync(stopping.Token);
+        await store.NextClaimAsync(TestContext.Current.CancellationToken);
+
+        await stopping.CancelAsync();
+        await run;
+
+        claimer.Deliveries.Completion.IsCompletedSuccessfully.ShouldBeTrue();
+        logger.Collector.Count.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task ReleaseAsync_GivenWorkStillHeld_HandsItBackAndSaysSo()
     {
         RecordingLeaseStore store = new() { ReleaseAnswer = 3 };

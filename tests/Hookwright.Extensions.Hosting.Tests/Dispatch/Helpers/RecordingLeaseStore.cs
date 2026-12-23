@@ -48,6 +48,8 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
 
     public Task ClaimGate { get; set; } = Task.CompletedTask;
 
+    public Exception? ClaimCutShortAs { get; set; }
+
     public Task CompleteGate { get; set; } = Task.CompletedTask;
 
     public int CompleteShortfall { get; set; }
@@ -129,7 +131,15 @@ internal sealed class RecordingLeaseStore : IDeliveryLeaseStore
         }
 
         _claimed.Writer.TryWrite(call);
-        await ClaimGate.WaitAsync(cancellationToken);
+
+        try
+        {
+            await ClaimGate.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (ClaimCutShortAs is { } providersOwn)
+        {
+            throw providersOwn;
+        }
 
         if (NextClaimFailure is { } failure)
         {

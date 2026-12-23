@@ -169,6 +169,28 @@ public sealed class DispatchPipelineTests
         store.Calls.Last().ShouldBe("release");
     }
 
+    [Fact]
+    public async Task RunAsync_GivenAStopThatCutsAClaimShortWithAnErrorOfTheProvidersOwn_StillStopsInOrderAndReleases()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        RecordingLeaseStore store = new()
+        {
+            ClaimGate = gate.Task,
+            ClaimCutShortAs = new InvalidOperationException("Operation cancelled by user.")
+        };
+        DispatchPipeline pipeline = CreatePipeline(store, new ScriptedTransport(), Options(batchSize: 10, concurrency: 1));
+        using CancellationTokenSource stopping = new();
+
+        Task run = pipeline.RunAsync(stopping.Token);
+
+        await store.NextClaimAsync(token);
+        await stopping.CancelAsync();
+        await run;
+
+        store.Releases.ShouldHaveSingleItem().LeaseOwner.ShouldBe(Worker);
+    }
+
     private static DeliveryOptions Options(int batchSize, int concurrency)
     {
         return new DeliveryOptions
