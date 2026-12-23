@@ -9,6 +9,7 @@
     <Project Path="src/Hookwright.SqlServer/Hookwright.SqlServer.csproj" Id="cc1867df-870c-49b6-97de-c8864b9ac90c" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Hookwright.Chaos.Tests/Hookwright.Chaos.Tests.csproj" />
     <Project Path="tests/Hookwright.Core.Tests/Hookwright.Core.Tests.csproj" />
     <Project Path="tests/Hookwright.EntityFrameworkCore.Tests/Hookwright.EntityFrameworkCore.Tests.csproj" Id="a8efe7b1-acc0-4e54-8faa-5b5507ad332f" />
     <Project Path="tests/Hookwright.Extensions.Hosting.Tests/Hookwright.Extensions.Hosting.Tests.csproj" Id="f4f6e2fa-c22a-4be4-b33f-be2c48fc094a" />

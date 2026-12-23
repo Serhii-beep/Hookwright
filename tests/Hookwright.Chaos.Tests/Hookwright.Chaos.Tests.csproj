@@ -1,0 +1,18 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Hookwright.Signing\Hookwright.Signing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Label="The chaos suite">
+    <AssemblyAttribute Include="Xunit.TraitAttribute">
+      <_Parameter1>Suite</_Parameter1>
+      <_Parameter2>Chaos</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+</Project>
