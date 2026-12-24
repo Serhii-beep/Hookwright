@@ -5,6 +5,7 @@ namespace Hookwright.Chaos.Tests.Helpers;
 internal sealed class Arrival
 {
     private long _finishedAt;
+    private long _wallFinishedAt;
 
     public required string EventId { get; init; }
 
@@ -20,9 +21,13 @@ internal sealed class Arrival
 
     public required long ArrivedAt { get; init; }
 
+    public required long WallArrivedAt { get; init; }
+
     public Reply Reply { get; set; }
 
     public long FinishedAt => Volatile.Read(ref _finishedAt) is > 0 and long finished ? finished : long.MaxValue;
+
+    public long WallFinishedAt => Volatile.Read(ref _wallFinishedAt) is > 0 and long finished ? finished : long.MaxValue;
 
     public bool Accepted => Reply is Reply.Accept or Reply.AcceptThenDrop or Reply.AcceptHalf or Reply.AcceptSlowly;
 
@@ -32,6 +37,11 @@ internal sealed class Arrival
 
     public void Finish()
     {
-        Interlocked.CompareExchange(ref _finishedAt, Stopwatch.GetTimestamp(), 0);
+        long wall = TimeProvider.System.GetUtcNow().UtcTicks;
+
+        if (Interlocked.CompareExchange(ref _finishedAt, Stopwatch.GetTimestamp(), 0) == 0)
+        {
+            Volatile.Write(ref _wallFinishedAt, wall);
+        }
     }
 }

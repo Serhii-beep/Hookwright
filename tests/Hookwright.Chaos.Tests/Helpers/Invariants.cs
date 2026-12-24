@@ -113,7 +113,7 @@ internal static class Invariants
             TimeSpan asked = seen[i].Reply is Reply.Throttle
                 ? TimeSpan.FromSeconds(Math.Max(HostileEndpointServer.RetryAfterSeconds, retryStep.TotalSeconds))
                 : retryStep;
-            TimeSpan waited = Stopwatch.GetElapsedTime(seen[i].FinishedAt, seen[i + 1].ArrivedAt);
+            TimeSpan waited = Between(seen[i], seen[i + 1]);
 
             if (waited < asked - Slack)
             {
@@ -129,15 +129,22 @@ internal static class Invariants
         foreach (Arrival throttled in arrivals.Where(arrival => arrival.Reply is Reply.Throttle))
         {
             int sent = arrivals.Count(arrival =>
-                Stopwatch.GetElapsedTime(throttled.FinishedAt, arrival.ArrivedAt) is TimeSpan after
-                && after > Slack
-                && after < asked - Slack);
+                Stopwatch.GetElapsedTime(throttled.FinishedAt, arrival.ArrivedAt) > Slack
+                && Between(throttled, arrival) < asked - Slack);
 
             if (sent > 0)
             {
                 yield return $"The endpoint asked to be left alone for {asked.TotalSeconds:F0} s after {throttled.EventId}, and was sent {sent} requests inside that time.";
             }
         }
+    }
+
+    private static TimeSpan Between(Arrival finished, Arrival next)
+    {
+        TimeSpan steady = Stopwatch.GetElapsedTime(finished.FinishedAt, next.ArrivedAt);
+        TimeSpan wall = TimeSpan.FromTicks(next.WallArrivedAt - finished.WallFinishedAt);
+
+        return steady > wall ? steady : wall;
     }
 
     private static IEnumerable<string> OutOfOrder(IReadOnlyList<Delivery> deliveries, ILookup<string, Arrival> byEvent)

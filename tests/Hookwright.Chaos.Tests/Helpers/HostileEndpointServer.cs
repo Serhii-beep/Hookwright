@@ -157,7 +157,8 @@ internal sealed class HostileEndpointServer : IAsyncDisposable
             Seen = _seen.AddOrUpdate(eventId, 1, (_, soFar) => soFar + 1),
             Sequence = Interlocked.Increment(ref _sequence),
             Signed = Verifier.Verify(headers, body, [Secret], TimeProvider.System.GetUtcNow()).IsValid,
-            ArrivedAt = Stopwatch.GetTimestamp()
+            ArrivedAt = Stopwatch.GetTimestamp(),
+            WallArrivedAt = TimeProvider.System.GetUtcNow().UtcTicks
         };
 
         arrival.Reply = _script(arrival);
