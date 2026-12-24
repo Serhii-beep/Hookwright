@@ -51,11 +51,12 @@ internal sealed class ChaosInstance : IAsyncDisposable
         DeliveryOptions delivery,
         CircuitOptions circuit,
         RetrySchedule schedule,
-        FakeLogCollector log)
+        FakeLogCollector log,
+        TimeSpan ahead)
     {
         CommitFaults commits = new();
         ChaosLeaseStore store = new(database, database.Options(commits));
-        TimeProvider clock = TimeProvider.System;
+        TimeProvider clock = ahead == TimeSpan.Zero ? TimeProvider.System : new SkewedClock(ahead);
         string workerId = WorkerIdentity.Create(machine, Environment.ProcessId);
         SsrfGuard guard = new(
             new DefaultDestinationPolicy(new SecurityOptions { RequireHttps = false, AllowPrivateNetwork = true }),

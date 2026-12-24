@@ -286,6 +286,33 @@ public abstract class ChaosScenarios : IAsyncLifetime
         endpoint.Arrivals.Count.ShouldBe(Events + lost);
     }
 
+    [Fact]
+    public async Task Instances_GivenOneWhoseClockRunsAhead_LoseNothingAndKeepEveryPartitionInOrder()
+    {
+        const int Events = 160;
+        const int Partitions = 4;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using ChaosRun run = new(Database, Delivery(Short), Circuit, Schedule);
+        HostileEndpointServer endpoint = await run.ListenAsync(
+            PartitionMode.ByKey, TimeSpan.FromMilliseconds(40), _ => Reply.Accept, token);
+        await run.PublishAsync(endpoint, Enumerable.Range(0, Events).Select(i => Keyed(i, Partitions)), token);
+        ChaosInstance punctual = run.Start("web-01");
+
+        await run.UntilAsync(() => HoldsWorkAsync(punctual, token), "the punctual instance to hold work", token);
+        run.Start("web-02", ahead: TimeSpan.FromSeconds(30));
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+
+        Say($"One of two instances ran 30 s ahead: {endpoint.Arrivals.Count} requests for {Events} events in {run.Took.TotalSeconds:F1} s, " +
+            $"{run.Metrics["hookwright.leases.reclaimed"]} leases taken back early, {run.Metrics["hookwright.completions.late"]} results late.");
+
+        violations.ShouldBeEmpty();
+        run.StoreFailures.ShouldBeEmpty();
+        run.Metrics["hookwright.leases.reclaimed"].ShouldBeGreaterThan(0);
+    }
+
     private protected async Task SurvivesSeveredSessionsAsync()
     {
         const int Events = 200;

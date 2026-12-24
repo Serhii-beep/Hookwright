@@ -72,9 +72,9 @@ internal sealed class ChaosRun : IAsyncDisposable
         return _database.PublishAsync(EndpointOf(server), events, token);
     }
 
-    public ChaosInstance Start(string machine)
+    public ChaosInstance Start(string machine, TimeSpan ahead = default)
     {
-        ChaosInstance instance = ChaosInstance.Start(machine, _database, _delivery, _circuit, _schedule, _log);
+        ChaosInstance instance = ChaosInstance.Start(machine, _database, _delivery, _circuit, _schedule, _log, ahead);
 
         _instances.Add(instance);
 
