@@ -155,7 +155,7 @@ public sealed class DeliveryWorkerTests
     }
 
     [Fact]
-    public async Task AttemptAsync_GivenTooLittleLeaseLeft_LeavesTheDeliveryToTheReaper()
+    public async Task AttemptAsync_GivenTooLittleLeaseLeft_HandsTheDeliveryBackAtOnceWithItsAttempt()
     {
         FakeTimeProvider time = new();
         ScriptedTransport transport = new();
@@ -163,14 +163,17 @@ public sealed class DeliveryWorkerTests
         using MetricProbe stale = new("hookwright.deliveries.stale");
         ClaimedDelivery claimed = TestDeliveries.Claimed(time.GetUtcNow() + TimeSpan.FromMilliseconds(999));
 
-        DeliveryCompletion? completion = await CreateWorker(transport, time, logger).AttemptAsync(claimed);
+        DeliveryCompletion completion = await CreateWorker(transport, time, logger).AttemptAsync(claimed);
 
-        completion.ShouldBeNull();
+        completion.State.ShouldBe(DeliveryState.Pending);
+        completion.NextAttemptAt.ShouldBe(time.GetUtcNow());
+        completion.GivesBackAttempt.ShouldBeTrue();
+        completion.Attempt.ShouldBeNull();
         transport.SentCount.ShouldBe(0);
         stale.Total.ShouldBe(1);
         FakeLogRecord record = logger.Collector.GetSnapshot().ShouldHaveSingleItem();
         record.Level.ShouldBe(LogLevel.Warning);
-        record.Message.ShouldBe($"{Worker} left {claimed.DeliveryId} to the reaper. Its lease had 00:00:00.9990000 left, less than the request timeout");
+        record.Message.ShouldBe($"{Worker} handed {claimed.DeliveryId} back unattempted. Its lease had 00:00:00.9990000 left, less than the request timeout");
     }
 
     [Fact]
@@ -226,7 +229,7 @@ public sealed class DeliveryWorkerTests
             RequestTimeout = TimeSpan.FromSeconds(1)
         });
 
-        Task<DeliveryCompletion?> first = worker.AttemptAsync(TestDeliveries.Claimed(time.GetUtcNow() + Lease, endpoint));
+        Task<DeliveryCompletion> first = worker.AttemptAsync(TestDeliveries.Claimed(time.GetUtcNow() + Lease, endpoint));
         await transport.NextSendAsync(token);
         ClaimedDelivery turnedAway = TestDeliveries.Claimed(time.GetUtcNow() + Lease, endpoint);
 
@@ -261,7 +264,7 @@ public sealed class DeliveryWorkerTests
         EndpointCircuit circuit = circuits.For(claimed);
         circuit.Expect();
 
-        Task<DeliveryCompletion?> attempt = worker.AttemptAsync(claimed);
+        Task<DeliveryCompletion> attempt = worker.AttemptAsync(claimed);
         await transport.NextSendAsync(token);
 
         circuit.Expected.ShouldBe(0);
@@ -286,7 +289,7 @@ public sealed class DeliveryWorkerTests
         circuits.For(stale).Expect();
 
         (await worker.AttemptAsync(disabled)).ShouldNotBeNull().State.ShouldBe(DeliveryState.Cancelled);
-        (await worker.AttemptAsync(stale)).ShouldBeNull();
+        (await worker.AttemptAsync(stale)).State.ShouldBe(DeliveryState.Pending);
 
         circuits.Find(disabled.EndpointId).ShouldNotBeNull().Expected.ShouldBe(0);
         circuits.Find(stale.EndpointId).ShouldNotBeNull().Expected.ShouldBe(0);

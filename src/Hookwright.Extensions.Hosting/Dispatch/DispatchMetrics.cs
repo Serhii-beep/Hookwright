@@ -41,7 +41,7 @@ public static class DispatchMetrics
         "hookwright.deliveries.attempted", "{delivery}", "Attempts made, tagged with their outcome.");
 
     internal static readonly Counter<long> Stale = Meter.CreateCounter<long>(
-        "hookwright.deliveries.stale", "{delivery}", "Deliveries left to the reaper because too little of their lease remained to attempt them.");
+        "hookwright.deliveries.stale", "{delivery}", "Deliveries returned to the queue unattempted because too little of their lease remained to send them under.");
 
     internal static readonly Counter<long> Deferred = Meter.CreateCounter<long>(
         "hookwright.deliveries.deferred", "{delivery}", "Deliveries returned to the queue unattempted because their endpoint's circuit would not admit them.");

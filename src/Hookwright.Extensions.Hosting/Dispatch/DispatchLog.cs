@@ -32,8 +32,8 @@ internal static partial class DispatchLog
     [LoggerMessage(EventId = 20, Level = LogLevel.Debug, Message = "{WorkerId} attempted {DeliveryId}: {Outcome} in {Duration}")]
     public static partial void Attempted(ILogger logger, string workerId, DeliveryId deliveryId, AttemptOutcome outcome, TimeSpan duration);
 
-    [LoggerMessage(EventId = 21, Level = LogLevel.Warning, Message = "{WorkerId} left {DeliveryId} to the reaper. Its lease had {Remaining} left, less than the request timeout")]
-    public static partial void LeftStale(ILogger logger, string workerId, DeliveryId deliveryId, TimeSpan remaining);
+    [LoggerMessage(EventId = 21, Level = LogLevel.Warning, Message = "{WorkerId} handed {DeliveryId} back unattempted. Its lease had {Remaining} left, less than the request timeout")]
+    public static partial void HandedBackStale(ILogger logger, string workerId, DeliveryId deliveryId, TimeSpan remaining);
 
     [LoggerMessage(EventId = 22, Level = LogLevel.Error, Message = "{WorkerId} could not attempt {DeliveryId}, which is failed. {Reason}")]
     public static partial void Unsendable(ILogger logger, Exception exception, string workerId, DeliveryId deliveryId, string reason);

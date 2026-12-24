@@ -313,6 +313,46 @@ public abstract class ChaosScenarios : IAsyncLifetime
         run.Metrics["hookwright.leases.reclaimed"].ShouldBeGreaterThan(0);
     }
 
+    [Fact]
+    public async Task Pool_GivenHangingEndpointsThatFillIt_ChargesNoAttemptToADeliveryItNeverSent()
+    {
+        const int Hanging = 3;
+        const int Each = 4;
+        const int Healthy = 24;
+
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using ChaosRun run = new(Database, Delivery(Short, concurrency: 4), Circuit, Schedule);
+
+        for (int i = 0; i < Hanging; i++)
+        {
+            HostileEndpointServer hanging = await run.ListenAsync(
+                PartitionMode.None, TimeSpan.Zero, arrival => arrival.Seen == 1 ? Reply.Hang : Reply.Accept, token);
+            await run.PublishAsync(hanging, Enumerable.Range(0, Each).Select(index => new Sent(null, index, string.Empty)), token);
+        }
+
+        HostileEndpointServer healthy = await run.ListenAsync(
+            PartitionMode.None, TimeSpan.FromMilliseconds(5), _ => Reply.Accept, token);
+        await run.PublishAsync(healthy, Enumerable.Range(0, Healthy).Select(index => new Sent(null, index, string.Empty)), token);
+        run.Start("web-01");
+
+        IReadOnlyList<string> violations = await run.FinishAsync(token);
+        Delivery[] toHealthy =
+        [
+            .. (await Database.DeliveriesAsync(token)).Where(delivery => delivery.EndpointId == run.EndpointOf(healthy).Id)
+        ];
+
+        Say($"{Hanging} endpoints hung on {Each} requests each and filled a pool of 4 for {run.Took.TotalSeconds:F1} s. " +
+            $"{run.Metrics["hookwright.deliveries.stale"]} deliveries were handed back unsent, {run.Metrics["hookwright.leases.reclaimed"]} leases lapsed, " +
+            $"and the healthy endpoint's {Healthy} deliveries were charged {toHealthy.Sum(delivery => delivery.AttemptCount)} attempts.");
+
+        violations.ShouldBeEmpty();
+        run.StoreFailures.ShouldBeEmpty();
+        run.Metrics["hookwright.deliveries.stale"].ShouldBeGreaterThan(0);
+        healthy.Arrivals.Count.ShouldBe(Healthy);
+        toHealthy.ShouldAllBe(delivery => delivery.AttemptCount == 1);
+    }
+
     private protected async Task SurvivesSeveredSessionsAsync()
     {
         const int Events = 200;
@@ -356,13 +396,13 @@ public abstract class ChaosScenarios : IAsyncLifetime
 
     private protected abstract ChaosDatabase CreateDatabase();
 
-    private static DeliveryOptions Delivery(TimeSpan lease, TimeSpan? poll = null)
+    private static DeliveryOptions Delivery(TimeSpan lease, TimeSpan? poll = null, int concurrency = 16)
     {
         return new DeliveryOptions
         {
             BatchSize = 20,
-            MaxConcurrency = 16,
-            MaxConnectionsPerEndpoint = 8,
+            MaxConcurrency = concurrency,
+            MaxConnectionsPerEndpoint = Math.Min(concurrency, 8),
             PollInterval = poll ?? TimeSpan.FromMilliseconds(200),
             LeaseDuration = lease,
             RequestTimeout = TimeSpan.FromSeconds(2)

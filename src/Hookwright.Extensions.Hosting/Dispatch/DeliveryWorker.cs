@@ -19,8 +19,10 @@ namespace Hookwright.Dispatch;
 /// channel. The retry policy is therefore called from many loops at once and has to cope. The
 /// default one does when it is given <see cref="Random.Shared"/>. Before a delivery is sent, its
 /// endpoint's circuit is asked: a delivery the circuit will not admit goes back to the queue for
-/// later, unattempted, and a delivery whose endpoint has been disabled is cancelled. The circuit
-/// expects every delivery the claimer hands over, so one that will not ask is withdrawn.
+/// later, unattempted, and a delivery whose endpoint has been disabled is cancelled. A delivery that
+/// waited for a worker until too little of its lease was left to send it under goes back as well,
+/// due at once, with the attempt its claim counted. The circuit expects every delivery the claimer
+/// hands over, so one that will not ask is withdrawn.
 /// </remarks>
 public sealed class DeliveryWorker
 {
@@ -104,9 +106,9 @@ public sealed class DeliveryWorker
             {
                 while (!stoppingToken.IsCancellationRequested && deliveries.TryRead(out ClaimedDelivery? claimed))
                 {
-                    DeliveryCompletion? completion = await AttemptAsync(claimed).ConfigureAwait(false);
+                    DeliveryCompletion completion = await AttemptAsync(claimed).ConfigureAwait(false);
 
-                    if (completion is not null && !await QueueAsync(completions, completion, stoppingToken).ConfigureAwait(false))
+                    if (!await QueueAsync(completions, completion, stoppingToken).ConfigureAwait(false))
                     {
                         return;
                     }
@@ -120,11 +122,10 @@ public sealed class DeliveryWorker
     }
 
     /// <summary>
-    /// Makes one attempt, if the delivery's endpoint will take one, and says what the store
-    /// should write: the result, a deferral, a cancellation, or nothing when the delivery
-    /// is better left to the reaper.
+    /// Makes one attempt, if the delivery's endpoint will take one and its lease leaves the time,
+    /// and says what the store should write: the result, a deferral, or a cancellation.
     /// </summary>
-    public async Task<DeliveryCompletion?> AttemptAsync(ClaimedDelivery claimed)
+    public async Task<DeliveryCompletion> AttemptAsync(ClaimedDelivery claimed)
     {
         ArgumentNullException.ThrowIfNull(claimed);
 
@@ -148,12 +149,13 @@ public sealed class DeliveryWorker
         {
             // The request could outlive the lease. The reaper would hand the delivery to another
             // worker, this worker's result would be dropped as the stale one, and the consumer would
-            // see the event twice.
+            // see the event twice. It waited for a worker and was never sent, so it goes back to the
+            // queue with the attempt its claim counted.
             circuit.Withdraw();
             DispatchMetrics.Stale.Add(1);
-            DispatchLog.LeftStale(_logger, WorkerId, claimed.DeliveryId, remaining);
+            DispatchLog.HandedBackStale(_logger, WorkerId, claimed.DeliveryId, remaining);
 
-            return null;
+            return DeliveryCompletion.Deferred(claimed, started);
         }
 
         Admission admission = circuit.TryAdmit(started);
