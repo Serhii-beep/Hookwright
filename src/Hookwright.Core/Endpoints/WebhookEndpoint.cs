@@ -227,6 +227,37 @@ public sealed class WebhookEndpoint
     }
 
     /// <summary>
+    /// Whether this endpoint asks for events of <paramref name="eventType"/>: its
+    /// filter is empty, or one of its patterns is <c>*</c>, the type's name, or
+    /// a prefix of the name ending in <c>.*</c>. Names are compared as they are written.
+    /// </summary>
+    public bool SubscribesTo(string eventType)
+    {
+        ArgumentNullException.ThrowIfNull(eventType);
+
+        if (_eventTypeFilter.Count == 0)
+        {
+            return true;
+        }
+
+        foreach (string pattern in _eventTypeFilter)
+        {
+            if (pattern == "*" || string.Equals(pattern, eventType, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (pattern.EndsWith(".*", StringComparison.Ordinal)
+                && eventType.AsSpan().StartsWith(pattern.AsSpan(0, pattern.Length - 1), StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Sets the ordering guarantee and rate limit.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The rate limit is not positive.</exception>

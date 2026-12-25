@@ -102,6 +102,39 @@ public sealed class WebhookEndpointTests
     }
 
     [Fact]
+    public void SubscribesTo_GivenNoFilter_AsksForEveryType()
+    {
+        CreateEndpoint().SubscribesTo("order.created").ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("order.created", "order.created", true)]
+    [InlineData("order.created", "order.shipped", false)]
+    [InlineData("order.created", "Order.Created", false)]
+    [InlineData("order.*", "order.created", true)]
+    [InlineData("order.*", "order.line.added", true)]
+    [InlineData("order.*", "order", false)]
+    [InlineData("order.*", "orders.created", false)]
+    [InlineData("*", "user.deleted", true)]
+    public void SubscribesTo_GivenAPattern_MatchesTheNameOrItsPrefix(string pattern, string eventType, bool expected)
+    {
+        WebhookEndpoint endpoint = CreateEndpoint();
+        endpoint.SetEventTypeFilter([pattern], Now);
+
+        endpoint.SubscribesTo(eventType).ShouldBe(expected);
+    }
+
+    [Fact]
+    public void SubscribesTo_GivenSeveralPatterns_NeedsOnlyOneToMatch()
+    {
+        WebhookEndpoint endpoint = CreateEndpoint();
+        endpoint.SetEventTypeFilter(["user.*", "order.created"], Now);
+
+        endpoint.SubscribesTo("order.created").ShouldBeTrue();
+        endpoint.SubscribesTo("order.shipped").ShouldBeFalse();
+    }
+
+    [Fact]
     public void SetDeliverySettings_GivenNonPositiveRateLimit_Throws()
     {
         WebhookEndpoint endpoint = CreateEndpoint();
