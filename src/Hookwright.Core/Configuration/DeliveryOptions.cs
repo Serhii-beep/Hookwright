@@ -6,6 +6,13 @@
 public sealed class DeliveryOptions
 {
     /// <summary>
+    /// Whether this instance delivers. An instance that only publishes, or only
+    /// serves the management API, turns it off and leaves the delivering to the
+    /// others. Default <see langword="true"/>.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
     /// Maximum deliveries in flight at once, per instance. Default 64.
     /// </summary>
     public int MaxConcurrency { get; set; } = 64;

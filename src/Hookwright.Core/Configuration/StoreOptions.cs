@@ -14,6 +14,13 @@ public sealed class StoreOptions
     public Func<IServiceProvider, IHookwrightStore>? Factory { get; set; }
 
     /// <summary>
+    /// Whether the store's schema is brought up to date as the host starts. Default
+    /// <see langword="true"/>. A host that applies migrations as part of its deployment
+    /// turns it off.
+    /// </summary>
+    public bool MigrateOnStartup { get; set; } = true;
+
+    /// <summary>
     /// Collects every configuration problem.
     /// </summary>
     /// <returns>The problems found, empty when the configuration is usable.</returns>

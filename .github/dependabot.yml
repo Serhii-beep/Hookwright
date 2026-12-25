@@ -19,6 +19,7 @@ updates:
       efcore:
         patterns:
         - "Microsoft.EntityFrameworkCore.*"
+        - "Microsoft.Extensions.Hosting.Abstractions"
         - "Microsoft.Extensions.Logging.Abstractions"
         - "Npgsql.EntityFrameworkCore.PostgreSQL"
     ignore:
