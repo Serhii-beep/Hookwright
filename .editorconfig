@@ -436,6 +436,18 @@ dotnet_diagnostic.CA5394.severity = none
 [src/Hookwright.Extensions.Hosting/Dispatch/DeliveryWorker.cs]
 dotnet_diagnostic.CA5394.severity = none
 
+#The jitter on a deferred delivery's due time only spreads out a
+# batch that was turned away together. Predicting it gains nothing.
+[src/Hookwright.Extensions.Hosting/Dispatch/DeliveryWorker.cs]
+dotnet_diagnostic.CA5394.severity = none
+
+# CA1031: Do not catch general exception types.
+# The writer has to outlive whatever a store or a notifier throws, and that includes a
+# cancellation nobody asked for. A call that fails costs its batch or its notification,
+# is counted and logged, and the writer goes on.
+[src/Hookwright.Extensions.Hosting/Dispatch/CompletionWriter.cs]
+dotnet_diagnostic.CA1031.severity = none
+
 #CA1034: Do not nest publicly visible types.
 # RetryDecision is a closed hierarchy - the base constructor is
 # private, and nesting is what makes it closed, since a non-nested type

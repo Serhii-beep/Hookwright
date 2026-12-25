@@ -22,7 +22,9 @@ namespace Hookwright.Dispatch;
 /// later, unattempted, and a delivery whose endpoint has been disabled is cancelled. A delivery that
 /// waited for a worker until too little of its lease was left to send it under goes back as well,
 /// due at once, with the attempt its claim counted. The circuit expects every delivery the claimer
-/// hands over, so one that will not ask is withdrawn.
+/// hands over, so one that will not ask is withdrawn. No send is ever cancelled from here, so a
+/// transport that cancels one has run out of time on its own, and the attempt is recorded as
+/// timed out.
 /// </remarks>
 public sealed class DeliveryWorker
 {
@@ -237,7 +239,14 @@ public sealed class DeliveryWorker
             // an endpoint with no active signing key, for example.
             DispatchLog.Unsendable(_logger, ex, WorkerId, claimed.DeliveryId, ex.Message);
 
-            return Unsendable(claimed, ex, started);
+            return Failed(claimed, AttemptOutcome.Unsendable, ex, started);
+        }
+        catch (OperationCanceledException cancelled)
+        {
+            // The worker cancels no send, so the transport gave up on one of its own, and nobody
+            // knows whether the request arrived. That is an attempt that timed out, and it is
+            // retried as one.
+            return Failed(claimed, AttemptOutcome.TimedOut, cancelled, started);
         }
     }
 
@@ -278,11 +287,11 @@ public sealed class DeliveryWorker
         }
     }
 
-    private DeliveryResult Unsendable(ClaimedDelivery claimed, Exception exception, DateTimeOffset started)
+    private DeliveryResult Failed(ClaimedDelivery claimed, AttemptOutcome outcome, Exception exception, DateTimeOffset started)
     {
         DeliveryAttempt attempt = DeliveryAttempt.FromFailure(
             claimed.DeliveryId,
-            AttemptOutcome.Unsendable,
+            outcome,
             Limit(exception.Message, _retention.ErrorDetailLength),
             started,
             _time.GetUtcNow() - started,

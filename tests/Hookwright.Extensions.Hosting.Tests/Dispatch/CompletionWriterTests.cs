@@ -252,6 +252,30 @@ public sealed class CompletionWriterTests
     }
 
     [Fact]
+    public async Task RunAsync_GivenAStoreThatCancelsACallNobodyCancelled_ReportsTheLossAndGoesOn()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        TaskCanceledException failure = new("the command timed out");
+        RecordingLeaseStore store = new() { NextCompleteFailure = failure };
+        FakeLogger<CompletionWriter> logger = new();
+        SignallingTimeProvider time = new();
+        CompletionWriter writer = CreateWriter(store, Options(batchSize: 1), time, logger: logger);
+        using MetricProbe lost = new("hookwright.completions.lost");
+
+        Task run = writer.RunAsync();
+        await writer.Completions.WriteAsync(Completion(time), token);
+        await store.NextCompleteAsync(token);
+        await writer.Completions.WriteAsync(Completion(time), token);
+        await store.NextCompleteAsync(token);
+        writer.Complete();
+        await run;
+
+        store.Completions.Count.ShouldBe(2);
+        lost.Total.ShouldBe(1);
+        logger.Collector.GetSnapshot().ShouldHaveSingleItem().Exception.ShouldBeSameAs(failure);
+    }
+
+    [Fact]
     public async Task RunAsync_GivenAnEndpointTheStoreDisabled_TellsTheNotifierOnce()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
@@ -302,6 +326,33 @@ public sealed class CompletionWriterTests
 
         store.Completions.Count.ShouldBe(2);
         notifier.Disabled.Count.ShouldBe(1);
+        FakeLogRecord error = logger.Collector.GetSnapshot().Single(record => record.Level == LogLevel.Error);
+        error.Exception.ShouldBeSameAs(failure);
+        error.Message.ShouldBe($"The endpoint notifier failed for {endpoint.Id}. The endpoint is disabled all the same");
+    }
+
+    [Fact]
+    public async Task RunAsync_GivenANotifierThatCancelsACallNobodyCancelled_LogsItAndWritesTheNextBatchAllTheSame()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        TaskCanceledException failure = new("the mail server did not answer in time");
+        RecordingLeaseStore store = new();
+        RecordingNotifier notifier = new() { Failure = failure };
+        FakeLogger<CompletionWriter> logger = new();
+        SignallingTimeProvider time = new();
+        WebhookEndpoint endpoint = Disabled(time);
+        store.RetiredAnswers.Enqueue([endpoint]);
+        CompletionWriter writer = CreateWriter(store, Options(batchSize: 1), time, notifier, logger);
+
+        Task run = writer.RunAsync();
+        await writer.Completions.WriteAsync(Completion(time), token);
+        await store.NextCompleteAsync(token);
+        await writer.Completions.WriteAsync(Completion(time), token);
+        await store.NextCompleteAsync(token);
+        writer.Complete();
+        await run;
+
+        store.Completions.Count.ShouldBe(2);
         FakeLogRecord error = logger.Collector.GetSnapshot().Single(record => record.Level == LogLevel.Error);
         error.Exception.ShouldBeSameAs(failure);
         error.Message.ShouldBe($"The endpoint notifier failed for {endpoint.Id}. The endpoint is disabled all the same");

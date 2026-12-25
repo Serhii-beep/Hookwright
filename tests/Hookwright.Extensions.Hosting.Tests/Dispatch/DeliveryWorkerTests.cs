@@ -476,19 +476,25 @@ public sealed class DeliveryWorkerTests
     }
 
     [Fact]
-    public async Task AttemptAsync_GivenASendThatIsCancelled_GivesTheSlotBackAndLearnsNothing()
+    public async Task AttemptAsync_GivenATransportThatCancelsASendNobodyCancelled_RecordsATimeoutAndRetries()
     {
         FakeTimeProvider time = new();
-        ScriptedTransport transport = new(_ => throw new OperationCanceledException());
+        TaskCanceledException gaveUp = new("The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing.");
+        ScriptedTransport transport = new(_ => throw gaveUp);
         WebhookEndpointId endpoint = WebhookEndpointId.New();
         EndpointCircuits circuits = new(Options, Circuit);
         DeliveryWorker worker = CreateWorker(transport, time, circuits: circuits);
 
-        await Should.ThrowAsync<OperationCanceledException>(() => worker.AttemptAsync(Claimed(time, endpoint)));
+        DeliveryCompletion completion = await worker.AttemptAsync(Claimed(time, endpoint));
 
+        completion.State.ShouldBe(DeliveryState.Pending);
+        completion.NextAttemptAt.ShouldBe(time.GetUtcNow() + TimeSpan.FromSeconds(5));
+        completion.Attempt.ShouldNotBeNull();
+        completion.Attempt.Outcome.ShouldBe(AttemptOutcome.TimedOut);
+        completion.Attempt.ErrorDetail.ShouldBe(gaveUp.Message);
         EndpointCircuit circuit = circuits.Find(endpoint).ShouldNotBeNull();
         circuit.InFlight.ShouldBe(0);
-        circuit.ConsecutiveFailures.ShouldBe(0);
+        circuit.ConsecutiveFailures.ShouldBe(1);
     }
 
     [Fact]

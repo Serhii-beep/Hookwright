@@ -170,10 +170,11 @@ public sealed class CompletionWriter
         {
             report = await _store.CompleteAsync(WorkerId, batch, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
         {
             // Holding these would hold every worker behind them. Their deliveries stay in flight until
-            // the reaper returns them, and are attempted again.
+            // the reaper returns them, and are attempted again. That goes for a cancellation too: the
+            // writer cancels nothing, so the store gave up on a call of its own.
             DispatchMetrics.Lost.Add(batch.Count);
             DispatchLog.ResultsLost(_logger, exception, WorkerId, batch.Count);
 
@@ -225,8 +226,10 @@ public sealed class CompletionWriter
         {
             await _notifier.EndpointDisabledAsync(endpoint, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
+            // A notifier that fails does not stop the writer. Nor does one that cancels: nobody
+            // cancelled it, so it gave up on a call of its own, as a client that times out does.
             DispatchLog.NotifierFailed(_logger, ex, endpoint.Id);
         }
     }
