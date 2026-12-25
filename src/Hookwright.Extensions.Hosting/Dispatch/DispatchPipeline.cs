@@ -52,21 +52,26 @@ public sealed class DispatchPipeline
     public string WorkerId => _claimer.WorkerId;
 
     /// <summary>
-    /// Runs until <paramref name="stoppingToken"/> is cancelled, then stops in order:
-    /// no more claims, the attempts in flight finish and their results are written,
-    /// and what was claimed but never started is handed back. Returns once the last
-    /// of that is done.
+    /// Runs until <paramref name="stoppingToken"/> is cancelled, or until a part of the
+    /// pipeline fails, then stops in order: no more claims, the attempts in flight finish
+    /// and their results are written, and after a stop what was claimed but never started
+    /// is handed back. Returns once the last of that is done, and throws what the part
+    /// that failed threw.
     /// </summary>
     public async Task RunAsync(CancellationToken stoppingToken)
     {
+        using CancellationTokenSource stopping = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         Task writing = _writer.RunAsync();
-        Task claiming = _claimer.RunAsync(stoppingToken);
+        Task claiming = _claimer.RunAsync(stopping.Token);
         Task[] working = new Task[_concurrency];
 
         for (int i = 0; i < working.Length; i++)
         {
-            working[i] = _worker.RunAsync(_claimer.Deliveries, _writer.Completions, stoppingToken);
+            working[i] = _worker.RunAsync(_claimer.Deliveries, _writer.Completions, stopping.Token);
         }
+
+        await Task.WhenAny([writing, claiming, .. working]).ConfigureAwait(false);
+        await stopping.CancelAsync().ConfigureAwait(false);
 
         try
         {

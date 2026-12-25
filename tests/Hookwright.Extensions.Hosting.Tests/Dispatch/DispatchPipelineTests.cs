@@ -191,6 +191,52 @@ public sealed class DispatchPipelineTests
         store.Releases.ShouldHaveSingleItem().LeaseOwner.ShouldBe(Worker);
     }
 
+    [Fact]
+    public async Task RunAsync_GivenAWorkerThatFails_StopsTheRestSaysWhyAndHandsNothingBack()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        InvalidOperationException failure = new("A policy of the host's own threw.");
+        ScriptedTransport transport = new();
+        store.MakeDue(5, TimeProvider.System.GetUtcNow() + Lease);
+        DispatchPipeline pipeline = CreatePipeline(
+            store, transport, Options(batchSize: 10, concurrency: 2), new ThrowingPolicy(failure));
+        using CancellationTokenSource never = new();
+
+        Task run = pipeline.RunAsync(never.Token);
+
+        InvalidOperationException thrown = await Should.ThrowAsync<InvalidOperationException>(
+            () => run.WaitAsync(Patience, token));
+
+        thrown.ShouldBeSameAs(failure);
+        never.IsCancellationRequested.ShouldBeFalse();
+        store.Releases.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task RunAsync_GivenAWriterThatFails_StopsTheRestSaysWhyAndHandsNothingBack()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        RecordingLeaseStore store = new();
+        InvalidOperationException failure = new("Something that listens to the writer threw.");
+        store.UnblockedAnswers.Enqueue(1);
+        store.MakeDue(5, TimeProvider.System.GetUtcNow() + Lease);
+        DispatchPipeline pipeline = CreatePipeline(
+            store,
+            new ScriptedTransport(),
+            Options(batchSize: 10, concurrency: 2),
+            listen: writer => writer.Unblocked += (_, _) => throw failure);
+        using CancellationTokenSource never = new();
+
+        Task run = pipeline.RunAsync(never.Token);
+
+        InvalidOperationException thrown = await Should.ThrowAsync<InvalidOperationException>(
+            () => run.WaitAsync(Patience, token));
+
+        thrown.ShouldBeSameAs(failure);
+        store.Releases.ShouldBeEmpty();
+    }
+
     private static DeliveryOptions Options(int batchSize, int concurrency)
     {
         return new DeliveryOptions
@@ -203,13 +249,18 @@ public sealed class DispatchPipelineTests
         };
     }
 
-    private static DispatchPipeline CreatePipeline(RecordingLeaseStore store, ScriptedTransport transport, DeliveryOptions options)
+    private static DispatchPipeline CreatePipeline(
+        RecordingLeaseStore store,
+        ScriptedTransport transport,
+        DeliveryOptions options,
+        IRetryPolicy? policy = null,
+        Action<CompletionWriter>? listen = null)
     {
         EndpointCircuits circuits = new(options, new CircuitOptions());
         DeliveryClaimer claimer = new(store, options, circuits, Worker, TimeProvider.System, new FakeLogger<DeliveryClaimer>());
         DeliveryWorker worker = new(
             transport,
-            new DefaultRetryPolicy(RetrySchedule.Default, Random.Shared),
+            policy ?? new DefaultRetryPolicy(RetrySchedule.Default, Random.Shared),
             circuits,
             options,
             new RetentionOptions(),
@@ -217,6 +268,7 @@ public sealed class DispatchPipelineTests
             TimeProvider.System,
             new FakeLogger<DeliveryWorker>());
         CompletionWriter writer = new(store, NullEndpointNotifier.Instance, options, Worker, TimeProvider.System, new FakeLogger<CompletionWriter>());
+        listen?.Invoke(writer);
 
         return new DispatchPipeline(claimer, worker, writer, options);
     }
