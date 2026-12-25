@@ -101,6 +101,15 @@ public sealed class WebhookEventTests
             headers: new Dictionary<string, string> { ["X-Tenant"] = value }));
     }
 
+    [Fact]
+    public void Create_GivenAHeaderValueThatIsNotAscii_Throws()
+    {
+        ArgumentException refused = Should.Throw<ArgumentException>(() => CreateEvent(
+            headers: new Dictionary<string, string> { ["X-City"] = "Z\u00fcrich" }));
+
+        refused.Message.ShouldContain("ASCII");
+    }
+
     [Theory]
     [InlineData("X Tenant")]
     [InlineData("X:Tenant")]

@@ -1,4 +1,6 @@
-﻿using Hookwright.Core.Subscribers;
+﻿using System.Text;
+
+using Hookwright.Core.Subscribers;
 
 namespace Hookwright.Core.Events;
 
@@ -161,6 +163,13 @@ public sealed class WebhookEvent
         if (value is null || value.Any(char.IsControl))
         {
             throw new ArgumentException($"Header '{name}' must not contain control characters.", nameof(value));
+        }
+
+        // The transport cannot send anything else, and its refusal would be charged to the endpoint
+        // as an attempt that failed.
+        if (!Ascii.IsValid(value))
+        {
+            throw new ArgumentException($"Header '{name}' must contain only ASCII characters.", nameof(value));
         }
     }
 
