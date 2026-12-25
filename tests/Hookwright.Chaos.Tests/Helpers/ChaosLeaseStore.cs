@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 
+using Hookwright.Core.Deliveries;
 using Hookwright.Core.Storage;
 using Hookwright.EntityFrameworkCore;
 
@@ -13,6 +14,7 @@ internal sealed class ChaosLeaseStore : IDeliveryLeaseStore
     private readonly DbContextOptions<HookwrightDbContext> _options;
     private readonly ConcurrentQueue<Exception> _failures = new();
     private volatile bool _killed;
+    private int _acceptedThenLost;
 
     public ChaosLeaseStore(ChaosDatabase database, DbContextOptions<HookwrightDbContext> options)
     {
@@ -21,6 +23,8 @@ internal sealed class ChaosLeaseStore : IDeliveryLeaseStore
     }
 
     public IReadOnlyCollection<Exception> Failures => _failures;
+
+    public int AcceptedThenLost => Volatile.Read(ref _acceptedThenLost);
 
     public void Kill()
     {
@@ -49,12 +53,23 @@ internal sealed class ChaosLeaseStore : IDeliveryLeaseStore
             store => store.ClaimAsync(leaseOwner, batchSize, leaseDuration, now, round, cancellationToken), cancellationToken);
     }
 
-    public Task<CompletionReport> CompleteAsync(
+    public async Task<CompletionReport> CompleteAsync(
         string leaseOwner,
         IReadOnlyList<DeliveryCompletion> completions,
         CancellationToken cancellationToken)
     {
-        return CallAsync(store => store.CompleteAsync(leaseOwner, completions, cancellationToken), cancellationToken);
+        try
+        {
+            return await CallAsync(store => store.CompleteAsync(leaseOwner, completions, cancellationToken), cancellationToken);
+        }
+        catch (Exception) when (!_killed)
+        {
+            Interlocked.Add(
+                ref _acceptedThenLost,
+                completions.Count(completion => completion.Attempt is { Outcome: AttemptOutcome.Succeeded }));
+
+            throw;
+        }
     }
 
     public Task<IReadOnlyList<ReclaimedLeases>> ReclaimExpiredLeasesAsync(DateTimeOffset now, CancellationToken cancellationToken)

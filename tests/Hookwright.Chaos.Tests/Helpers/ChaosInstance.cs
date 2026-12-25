@@ -43,6 +43,8 @@ internal sealed class ChaosInstance : IAsyncDisposable
 
     public IReadOnlyCollection<Exception> StoreFailures => _store.Failures;
 
+    public int AcceptedThenLost => _store.AcceptedThenLost;
+
     public bool Killed => _killed;
 
     public static ChaosInstance Start(

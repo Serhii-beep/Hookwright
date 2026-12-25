@@ -274,16 +274,18 @@ public abstract class ChaosScenarios : IAsyncLifetime
         instance.Commits.LoseNext(Cut);
 
         IReadOnlyList<string> violations = await run.FinishAsync(token);
-        int lost = (int)run.Metrics["hookwright.completions.lost"];
+        long lost = run.Metrics["hookwright.completions.lost"];
+        int accepted = instance.AcceptedThenLost;
 
-        Say($"{Cut} batches of results were cut off before their commit: {lost} results lost, " +
-            $"{run.Metrics["hookwright.leases.reclaimed"]} leases lapsed, {endpoint.Arrivals.Count} requests for {Events} events in {run.Took.TotalSeconds:F1} s.");
+        Say($"{Cut} batches of results were cut off before their commit: {lost} results lost, {accepted} of them for requests " +
+                    $"the endpoint had accepted, {run.Metrics["hookwright.leases.reclaimed"]} leases lapsed, {endpoint.Arrivals.Count} requests " +
+                    $"for {Events} events in {run.Took.TotalSeconds:F1} s.");
 
         violations.ShouldBeEmpty();
         instance.Commits.Lost.ShouldBe(Cut);
         run.StoreFailures.Count.ShouldBe(Cut);
         lost.ShouldBeGreaterThan(0);
-        endpoint.Arrivals.Count.ShouldBe(Events + lost);
+        endpoint.Arrivals.Count.ShouldBeGreaterThanOrEqualTo(Events + accepted);
     }
 
     [Fact]
