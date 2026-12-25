@@ -6,6 +6,11 @@
 public sealed class HookwrightOptions
 {
     /// <summary>
+    /// Where Hookwright keeps its state.
+    /// </summary>
+    public StoreOptions Store { get; } = new();
+
+    /// <summary>
     /// How the dispatcher claims work and makes each delivery.
     /// </summary>
     public DeliveryOptions Delivery { get; } = new();
@@ -38,6 +43,7 @@ public sealed class HookwrightOptions
     {
         List<string> problems = [];
 
+        Collect(problems, nameof(Store), Store.Validate());
         Collect(problems, nameof(Delivery), Delivery.Validate());
         Collect(problems, nameof(Retry), Retry.Validate());
         Collect(problems, nameof(Circuit), Circuit.Validate());

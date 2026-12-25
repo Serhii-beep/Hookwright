@@ -4,16 +4,30 @@ namespace Hookwright.Core.Tests.Configuration;
 
 public sealed class HookwrightOptionsTests
 {
-    [Fact]
-    public void Validate_GivenTheDefaults_ReportsNoProblems()
+    private static HookwrightOptions WithAStore()
     {
-        new HookwrightOptions().Validate().ShouldBeEmpty();
+        HookwrightOptions options = new();
+        options.Store.Factory = _ => throw new NotSupportedException("No test opens this store.");
+
+        return options;
+    }
+
+    [Fact]
+    public void Validate_GivenTheDefaults_AsksOnlyForAStore()
+    {
+        new HookwrightOptions().Validate().ShouldHaveSingleItem().ShouldStartWith("Store: ");
+    }
+
+    [Fact]
+    public void Validate_GivenTheDefaultsAndAStore_ReportsNoProblems()
+    {
+        WithAStore().Validate().ShouldBeEmpty();
     }
 
     [Fact]
     public void Validate_Always_NamesTheSectionEachProblemCameFrom()
     {
-        HookwrightOptions options = new();
+        HookwrightOptions options = WithAStore();
         options.Delivery.MaxConcurrency = 0;
 
         options.Validate().ShouldHaveSingleItem().ShouldStartWith("Delivery: ");
@@ -31,7 +45,8 @@ public sealed class HookwrightOptionsTests
 
         IReadOnlyList<string> problems = options.Validate();
 
-        problems.Count.ShouldBeGreaterThanOrEqualTo(5);
+        problems.Count.ShouldBeGreaterThanOrEqualTo(6);
+        problems.ShouldContain(p => p.StartsWith("Store: ", StringComparison.Ordinal));
         problems.ShouldContain(p => p.StartsWith("Delivery: ", StringComparison.Ordinal));
         problems.ShouldContain(p => p.StartsWith("Retry: ", StringComparison.Ordinal));
         problems.ShouldContain(p => p.StartsWith("Circuit: ", StringComparison.Ordinal));

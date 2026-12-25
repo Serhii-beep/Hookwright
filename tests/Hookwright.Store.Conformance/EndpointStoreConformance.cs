@@ -1,4 +1,5 @@
 ﻿using Hookwright.Core.Endpoints;
+using Hookwright.Core.Storage;
 
 namespace Hookwright.Store.Conformance;
 
