@@ -1,4 +1,5 @@
-﻿using Hookwright.Core.Configuration;
+﻿using Hookwright;
+using Hookwright.Core.Configuration;
 using Hookwright.Core.Deliveries;
 using Hookwright.Core.Endpoints;
 using Hookwright.Core.Publishing;

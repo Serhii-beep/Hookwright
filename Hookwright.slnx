@@ -13,6 +13,7 @@
     <Project Path="tests/Hookwright.Core.Tests/Hookwright.Core.Tests.csproj" />
     <Project Path="tests/Hookwright.EntityFrameworkCore.Tests/Hookwright.EntityFrameworkCore.Tests.csproj" Id="a8efe7b1-acc0-4e54-8faa-5b5507ad332f" />
     <Project Path="tests/Hookwright.Extensions.Hosting.Tests/Hookwright.Extensions.Hosting.Tests.csproj" Id="f4f6e2fa-c22a-4be4-b33f-be2c48fc094a" />
+    <Project Path="tests/Hookwright.Integration.Tests/Hookwright.Integration.Tests.csproj" Id="d817b559-5730-40ab-b0f3-845d3ad445a2" />
     <Project Path="tests/Hookwright.PostgreSql.Tests/Hookwright.PostgreSql.Tests.csproj" Id="1d2a81ea-771c-4fcf-8e5a-d86f19c01153" />
     <Project Path="tests/Hookwright.Signing.Tests/Hookwright.Signing.Tests.csproj" Id="da40eab5-3f13-4a31-899a-c891c47c972c" />
     <Project Path="tests/Hookwright.Sqlite.Tests/Hookwright.Sqlite.Tests.csproj" Id="da9f378c-3a4c-4b64-9bdc-b9c24ea1242e" />

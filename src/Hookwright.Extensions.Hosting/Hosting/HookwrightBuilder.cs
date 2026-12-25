@@ -3,7 +3,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-namespace Hookwright.Hosting;
+namespace Hookwright;
 
 /// <summary>
 /// What <c>AddHookwright</c> returns: where a host adds the parts it supplies itself.
