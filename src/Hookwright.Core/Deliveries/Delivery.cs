@@ -99,13 +99,30 @@ public sealed class Delivery
     /// Creates a delivery for one event and one endpoint,
     /// due immediately.
     /// </summary>
+    /// <param name="eventId">The event to deliver.</param>
+    /// <param name="endpointId">The endpoint to deliver it to.</param>
+    /// <param name="partitionKey">The partition the delivery keeps its place in, if any.</param>
+    /// <param name="createdAt">The publisher's stamp, which is the delivery's place in its partition.</param>
+    /// <param name="dueAt">
+    /// When the delivery may first be sent, where that is not <paramref name="createdAt"/>. A
+    /// publisher whose stamp has run ahead of the clock gives the clock's own instant, so that the
+    /// delivery does not wait for the clock to catch up.
+    /// </param>
     public static Delivery Create(
         WebhookEventId eventId,
         WebhookEndpointId endpointId,
         string? partitionKey,
-        DateTimeOffset createdAt)
+        DateTimeOffset createdAt,
+        DateTimeOffset? dueAt = null)
     {
-        return new Delivery(DeliveryId.New(), eventId, endpointId, partitionKey, createdAt);
+        Delivery delivery = new(DeliveryId.New(), eventId, endpointId, partitionKey, createdAt);
+
+        if (dueAt is { } due)
+        {
+            delivery.NextAttemptAt = due;
+        }
+
+        return delivery;
     }
 
     /// <summary>

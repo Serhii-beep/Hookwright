@@ -78,6 +78,17 @@ public sealed class DeliveryTests
     }
 
     [Fact]
+    public void Create_GivenADueTimeOfItsOwn_IsDueThenAndKeepsItsStamp()
+    {
+        Delivery delivery = Delivery.Create(
+            WebhookEventId.New(), WebhookEndpointId.New(), null, Now.AddHours(1), dueAt: Now);
+
+        delivery.CreatedAt.ShouldBe(Now.AddHours(1));
+        delivery.NextAttemptAt.ShouldBe(Now);
+        delivery.IsDue(Now).ShouldBeTrue();
+    }
+
+    [Fact]
     public void IsDue_GivenTheExactDueInstant_ReturnsTrue()
     {
         Delivery delivery = CreateDelivery();
