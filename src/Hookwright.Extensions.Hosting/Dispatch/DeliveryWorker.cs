@@ -228,6 +228,8 @@ public sealed class DeliveryWorker
 
     private async Task<DeliveryResult> TransmitAsync(ClaimedDelivery claimed, DateTimeOffset started)
     {
+        long began = _time.GetTimestamp();
+
         try
         {
             return await _transport.SendAsync(claimed, WorkerId, started, CancellationToken.None)
@@ -239,14 +241,14 @@ public sealed class DeliveryWorker
             // an endpoint with no active signing key, for example.
             DispatchLog.Unsendable(_logger, ex, WorkerId, claimed.DeliveryId, ex.Message);
 
-            return Failed(claimed, AttemptOutcome.Unsendable, ex, started);
+            return Failed(claimed, AttemptOutcome.Unsendable, ex, started, _time.GetElapsedTime(began));
         }
         catch (OperationCanceledException cancelled)
         {
             // The worker cancels no send, so the transport gave up on one of its own, and nobody
             // knows whether the request arrived. That is an attempt that timed out, and it is
             // retried as one.
-            return Failed(claimed, AttemptOutcome.TimedOut, cancelled, started);
+            return Failed(claimed, AttemptOutcome.TimedOut, cancelled, started, _time.GetElapsedTime(began));
         }
     }
 
@@ -287,14 +289,19 @@ public sealed class DeliveryWorker
         }
     }
 
-    private DeliveryResult Failed(ClaimedDelivery claimed, AttemptOutcome outcome, Exception exception, DateTimeOffset started)
+    private DeliveryResult Failed(
+        ClaimedDelivery claimed,
+        AttemptOutcome outcome,
+        Exception exception,
+        DateTimeOffset started,
+        TimeSpan took)
     {
         DeliveryAttempt attempt = DeliveryAttempt.FromFailure(
             claimed.DeliveryId,
             outcome,
             Limit(exception.Message, _retention.ErrorDetailLength),
             started,
-            _time.GetUtcNow() - started,
+            took,
             WorkerId);
 
         return new DeliveryResult(attempt, requestedDelay: null);

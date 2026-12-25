@@ -498,6 +498,26 @@ public sealed class DeliveryWorkerTests
     }
 
     [Fact]
+    public async Task AttemptAsync_GivenAClockSetBackWhileASendFails_StillRecordsTheAttempt()
+    {
+        SetBackClock time = new();
+        ScriptedTransport transport = new(_ =>
+        {
+            time.Back = TimeSpan.FromHours(1);
+
+            throw new InvalidOperationException("Endpoint ep_1 has no active HmacSha256 signing key.");
+        });
+        ClaimedDelivery claimed = TestDeliveries.Claimed(time.GetUtcNow() + Lease);
+
+        DeliveryCompletion completion = await CreateWorker(transport, time).AttemptAsync(claimed);
+
+        completion.State.ShouldBe(DeliveryState.Failed);
+        completion.Attempt.ShouldNotBeNull();
+        completion.Attempt.Outcome.ShouldBe(AttemptOutcome.Unsendable);
+        completion.Attempt.Duration.ShouldBe(TimeSpan.Zero);
+    }
+
+    [Fact]
     public async Task RunAsync_Always_AttemptsWhatItReadsAndQueuesEveryResult()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
@@ -601,5 +621,20 @@ public sealed class DeliveryWorkerTests
             Worker,
             time,
             logger ?? new FakeLogger<DeliveryWorker>());
+    }
+
+    private sealed class SetBackClock : FakeTimeProvider
+    {
+        public TimeSpan Back { get; set; }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            return base.GetUtcNow() - Back;
+        }
+
+        public override long GetTimestamp()
+        {
+            return base.GetUtcNow().Ticks;
+        }
     }
 }
