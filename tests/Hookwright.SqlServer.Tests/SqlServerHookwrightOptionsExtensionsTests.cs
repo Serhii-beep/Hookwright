@@ -41,6 +41,14 @@ public sealed class SqlServerHookwrightOptionsExtensionsTests
         context.Database.CreateExecutionStrategy().ShouldBeOfType<SqlServerRetryingExecutionStrategy>();
     }
 
+    [Fact]
+    public void UseSqlServer_GivenTheCompatibilityLevelOfSqlServer2025_StillMatchesItsMigrations()
+    {
+        using HookwrightDbContext context = Context(sqlServer => sqlServer.UseCompatibilityLevel(170));
+
+        context.Database.HasPendingModelChanges().ShouldBeFalse();
+    }
+
     private static HookwrightDbContext Context(Action<SqlServerDbContextOptionsBuilder>? configure)
     {
         return new HookwrightDbContext(
