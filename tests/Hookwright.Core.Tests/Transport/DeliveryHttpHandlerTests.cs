@@ -17,6 +17,7 @@ public sealed class DeliveryHttpHandlerTests
         handler.MaxConnectionsPerServer.ShouldBe(12);
         handler.AllowAutoRedirect.ShouldBeFalse();
         handler.UseCookies.ShouldBeFalse();
+        handler.UseProxy.ShouldBeFalse();
         handler.AutomaticDecompression.ShouldBe(DecompressionMethods.All);
         handler.PooledConnectionLifetime.ShouldBe(DeliveryHttpHandler.ConnectionLifetime);
         handler.PooledConnectionIdleTimeout.ShouldBe(DeliveryHttpHandler.ConnectionIdleTimeout);

@@ -24,6 +24,12 @@ public static class DeliveryHttpHandler
     /// <summary>
     /// Creates the handler. The caller owns it and disposes it.
     /// </summary>
+    /// <remarks>
+    /// It goes straight to the destination and uses no proxy, whatever the host's environment
+    /// names. Through a proxy the guard would be handed the proxy's address to check, and the
+    /// destination's would be resolved where nothing checks it.
+    /// </remarks>
+
     public static SocketsHttpHandler Create(DeliveryOptions options, SsrfGuard guard)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -37,6 +43,7 @@ public static class DeliveryHttpHandler
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
             UseCookies = false,
+            UseProxy = false,
             ConnectCallback = guard.ConnectAsync
         };
     }
