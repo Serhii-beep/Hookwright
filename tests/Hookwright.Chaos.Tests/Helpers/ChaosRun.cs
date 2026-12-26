@@ -29,6 +29,7 @@ internal sealed class ChaosRun : IAsyncDisposable
     private readonly long _heapBefore = GC.GetTotalMemory(forceFullCollection: true);
     private long _heapPeak;
     private long _heapSampledAt;
+    private int _retries;
 
     public ChaosRun(ChaosDatabase database, DeliveryOptions delivery, CircuitOptions circuit, RetrySchedule schedule)
     {
@@ -48,6 +49,8 @@ internal sealed class ChaosRun : IAsyncDisposable
     public IReadOnlyList<Exception> StoreFailures => [.. _instances.SelectMany(instance => instance.StoreFailures)];
 
     public int Killed => _instances.Count(instance => instance.Killed);
+
+    public int Retries => Volatile.Read(ref _retries);
 
     public async Task<HostileEndpointServer> ListenAsync(
         PartitionMode partitions,
@@ -74,7 +77,8 @@ internal sealed class ChaosRun : IAsyncDisposable
 
     public ChaosInstance Start(string machine, TimeSpan ahead = default)
     {
-        ChaosInstance instance = ChaosInstance.Start(machine, _database, _delivery, _circuit, _schedule, _log, ahead);
+        ChaosInstance instance = ChaosInstance.Start(
+            machine, _database, _delivery, _circuit, _schedule, _log, () => Interlocked.Increment(ref _retries), ahead);
 
         _instances.Add(instance);
 

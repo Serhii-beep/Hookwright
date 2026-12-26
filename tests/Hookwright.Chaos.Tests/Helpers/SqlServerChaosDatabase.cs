@@ -4,6 +4,8 @@ using Hookwright.SqlServer;
 
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 
 using Testcontainers.MsSql;
 
@@ -49,9 +51,13 @@ internal sealed class SqlServerChaosDatabase : ChaosDatabase
         await context.Database.ExecuteSqlRawAsync(KillEveryOtherSession, token);
     }
 
-    protected override void Configure(DbContextOptionsBuilder<HookwrightDbContext> builder)
+    protected override DbContextOptions<HookwrightDbContext> Shipped()
     {
-        builder.UseSqlServer(_connection);
+        Action<SqlServerDbContextOptionsBuilder>? once = Retries
+            ? null
+            : sqlServer => sqlServer.ExecutionStrategy(dependencies => new NonRetryingExecutionStrategy(dependencies));
+
+        return SqlServerHookwrightOptionsExtensions.ContextOptions(_connection, once);
     }
 
     protected override async Task StartAsync()

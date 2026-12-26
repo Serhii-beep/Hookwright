@@ -3,8 +3,10 @@ using Hookwright.EntityFrameworkCore;
 using Hookwright.PostgreSql;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 using Npgsql;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 
 using Testcontainers.PostgreSql;
 
@@ -46,9 +48,13 @@ internal sealed class PostgresChaosDatabase : ChaosDatabase
         await context.Database.ExecuteSqlRawAsync(KillEveryOtherSession, token);
     }
 
-    protected override void Configure(DbContextOptionsBuilder<HookwrightDbContext> builder)
+    protected override DbContextOptions<HookwrightDbContext> Shipped()
     {
-        builder.UseNpgsql(_connection);
+        Action<NpgsqlDbContextOptionsBuilder>? once = Retries
+            ? null
+            : npgsql => npgsql.ExecutionStrategy(dependencies => new NonRetryingExecutionStrategy(dependencies));
+
+        return PostgresHookwrightOptionsExtensions.ContextOptions(_connection, once);
     }
 
     protected override async Task StartAsync()

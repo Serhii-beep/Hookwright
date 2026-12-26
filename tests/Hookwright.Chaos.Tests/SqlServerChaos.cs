@@ -9,7 +9,13 @@ public sealed class SqlServerChaos : ChaosScenarios
     [Fact]
     public Task Database_GivenEverySessionCutAgainAndAgain_LosesNothing()
     {
-        return SurvivesSeveredSessionsAsync();
+        return SurvivesSeveredSessionsAsync(retries: true);
+    }
+
+    [Fact]
+    public Task Database_GivenEverySessionCutAgainAndAgainAndAStoreThatDoesNotTryAgain_LosesNothing()
+    {
+        return SurvivesSeveredSessionsAsync(retries: false);
     }
 
     private protected override ChaosDatabase CreateDatabase()

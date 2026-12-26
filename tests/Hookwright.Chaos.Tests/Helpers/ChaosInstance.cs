@@ -54,10 +54,11 @@ internal sealed class ChaosInstance : IAsyncDisposable
         CircuitOptions circuit,
         RetrySchedule schedule,
         FakeLogCollector log,
+        Action retried,
         TimeSpan ahead)
     {
         CommitFaults commits = new();
-        ChaosLeaseStore store = new(database, database.Options(commits));
+        ChaosLeaseStore store = new(database, database.Options(retried, commits));
         TimeProvider clock = ahead == TimeSpan.Zero ? TimeProvider.System : new SkewedClock(ahead);
         string workerId = WorkerIdentity.Create(machine, Environment.ProcessId);
         SsrfGuard guard = new(

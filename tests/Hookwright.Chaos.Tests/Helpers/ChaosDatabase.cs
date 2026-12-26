@@ -23,6 +23,8 @@ internal abstract class ChaosDatabase : IAsyncDisposable
     private DbContextOptions<HookwrightDbContext>? _options;
     private int _published;
 
+    public bool Retries { get; set; } = true;
+
     public abstract IDeliveryLeaseStore LeaseStore(HookwrightDbContext context);
 
     public virtual Task SeverAsync(CancellationToken token)
@@ -33,7 +35,7 @@ internal abstract class ChaosDatabase : IAsyncDisposable
     public async Task CreateAsync(CancellationToken token)
     {
         await StartAsync();
-        _options = Options();
+        _options = Options(null);
 
         await using HookwrightDbContext context = Open();
         await context.Database.EnsureDeletedAsync(token);
@@ -58,10 +60,14 @@ internal abstract class ChaosDatabase : IAsyncDisposable
         }
     }
 
-    public DbContextOptions<HookwrightDbContext> Options(params IInterceptor[] interceptors)
+    public DbContextOptions<HookwrightDbContext> Options(Action? retried, params IInterceptor[] interceptors)
     {
-        DbContextOptionsBuilder<HookwrightDbContext> builder = new();
-        Configure(builder);
+        DbContextOptionsBuilder<HookwrightDbContext> builder = new(Shipped());
+
+        if (retried is not null)
+        {
+            builder.LogTo((id, _) => id == CoreEventId.ExecutionStrategyRetrying, _ => retried());
+        }
 
         return builder.AddInterceptors(interceptors).Options;
     }
@@ -125,7 +131,8 @@ internal abstract class ChaosDatabase : IAsyncDisposable
         return (await new EfEndpointStore(context).FindAsync(endpointId, token)).ShouldNotBeNull();
     }
 
-    protected abstract void Configure(DbContextOptionsBuilder<HookwrightDbContext> builder);
+    // The options the provider's own UseSqlite, UseNpgsql or UseSqlServer gives a host.
+    protected abstract DbContextOptions<HookwrightDbContext> Shipped();
 
     protected virtual Task StartAsync()
     {
