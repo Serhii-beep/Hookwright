@@ -43,7 +43,22 @@ public sealed class EfStore : IHookwrightStore
 
         await using (context.ConfigureAwait(false))
         {
-            await context.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+            if (context.Database.HasPendingModelChanges())
+            {
+                throw new InvalidOperationException(
+                    "Hookwright's model no longer matches its migrations, so its schema cannot be brought up to " +
+                    "date. A setting given to the provider where the store was chosen has changed how a table or " +
+                    "a column is mapped.");
+            }
+
+            IEnumerable<string> pending = await context.Database.CreateExecutionStrategy()
+                .ExecuteAsync(context.Database.GetPendingMigrationsAsync, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (pending.Any())
+            {
+                await context.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 }

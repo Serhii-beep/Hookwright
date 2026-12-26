@@ -112,6 +112,33 @@ public sealed class AddHookwrightTests
     }
 
     [Fact]
+    public async Task StartAsync_GivenAStoreThatTakesLongToBringUpToDate_SaysWhatMayBeHoldingIt()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        TaskCompletionSource migrated = new();
+        RecordingStore store = new() { MigrateGate = migrated.Task };
+        using IHost host = Builder(store).Build();
+        SignallingTimeProvider clock = host.Services.GetRequiredService<TimeProvider>().ShouldBeOfType<SignallingTimeProvider>();
+
+        Task starting = host.StartAsync(token);
+        await store.Migrating.WaitAsync(Patience, token);
+        await clock.TimerCreatedAsync(token);
+
+        clock.Advance(TimeSpan.FromSeconds(29));
+        host.Services.GetFakeLogCollector().GetSnapshot().ShouldNotContain(record => record.Level == LogLevel.Warning);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        migrated.SetResult();
+        await starting;
+        await store.Leases.NextClaimAsync(token);
+        await host.StopAsync(token);
+
+        host.Services.GetFakeLogCollector().GetSnapshot()
+            .Single(record => record.Level == LogLevel.Warning)
+            .Message.ShouldStartWith("The store's schema is still being brought up to date after 30 s.");
+    }
+
+    [Fact]
     public async Task StartAsync_GivenMigrationsLeftToTheHost_LeavesTheSchemaAlone()
     {
         CancellationToken token = TestContext.Current.CancellationToken;

@@ -10,6 +10,9 @@ internal static partial class HostingLog
     [LoggerMessage(EventId = 51, Level = LogLevel.Information, Message = "The store's schema is up to date")]
     public static partial void Migrated(ILogger logger);
 
+    [LoggerMessage(EventId = 56, Level = LogLevel.Warning, Message = "The store's schema is still being brought up to date after {Seconds} s. Another instance may be migrating, or the database may not be answering. On SQLite, a process that was killed while it migrated leaves a row in __EFMigrationsLock, and a start waits for that row until it is deleted")]
+    public static partial void StillMigrating(ILogger logger, double seconds);
+
     [LoggerMessage(EventId = 52, Level = LogLevel.Information, Message = "Delivering as {WorkerId}")]
     public static partial void Delivering(ILogger logger, string workerId);
 

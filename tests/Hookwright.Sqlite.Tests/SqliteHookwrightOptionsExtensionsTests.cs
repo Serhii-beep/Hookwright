@@ -2,9 +2,14 @@
 
 using Hookwright.Core.Configuration;
 using Hookwright.Core.Storage;
+using Hookwright.Core.Subscribers;
 using Hookwright.EntityFrameworkCore;
+using Hookwright.EntityFrameworkCore.Stores;
+using Hookwright.Store.Conformance;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace Hookwright.Sqlite.Tests;
 
@@ -71,6 +76,55 @@ public sealed class SqliteHookwrightOptionsExtensionsTests : IAsyncDisposable
         BusyTimeout(context).ShouldBe(5000);
     }
 
+    [Fact]
+    public async Task MigrateAsync_GivenASchemaThatIsUpToDateAndAMigrationLockLeftBehind_DoesNotWaitForTheLock()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        IHookwrightStore store = new HookwrightOptions().UseSqlite(_connectionString)
+            .Store.Factory.ShouldNotBeNull()(new NoServices());
+        await store.MigrateAsync(token);
+
+        await using HookwrightDbContext context = Context();
+        await using IMigrationsDatabaseLock left = await context.GetService<IHistoryRepository>().AcquireDatabaseLockAsync(token);
+
+        await store.MigrateAsync(token).WaitAsync(TimeSpan.FromSeconds(10), token);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_GivenAFailureThatPassesWhileItLooksForWhatIsPending_LooksAgain()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        TransientFaults faults = new();
+        EfStore store = new(
+            new DbContextOptionsBuilder<HookwrightDbContext>(
+                SqliteHookwrightOptionsExtensions.ContextOptions(
+                    _connectionString, sqlite => sqlite.ExecutionStrategy(dependencies => new RetryOnTimeout(dependencies))))
+                .AddInterceptors(faults)
+                .Options,
+            static context => new SqliteDeliveryLeaseStore(context));
+        await store.MigrateAsync(token);
+        faults.FailNextRead();
+
+        await store.MigrateAsync(token);
+
+        faults.Thrown.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_GivenAModelThatNoLongerMatchesTheMigrations_RefusesAndSaysWhy()
+    {
+        EfStore store = new(
+            new DbContextOptionsBuilder<HookwrightDbContext>(SqliteHookwrightOptionsExtensions.ContextOptions(_connectionString, null))
+                .ReplaceService<IModelCustomizer, OneMoreIndex>()
+                .Options,
+            static context => new SqliteDeliveryLeaseStore(context));
+
+        InvalidOperationException refused = await Should.ThrowAsync<InvalidOperationException>(
+            () => store.MigrateAsync(TestContext.Current.CancellationToken));
+
+        refused.Message.ShouldContain("no longer matches its migrations");
+    }
+
     public async ValueTask DisposeAsync()
     {
         for (int attempt = 0; ; attempt++)
@@ -109,6 +163,23 @@ public sealed class SqliteHookwrightOptionsExtensionsTests : IAsyncDisposable
         return await context.Database
             .SqlQuery<int>($"SELECT COUNT(*) AS \"Value\" FROM sqlite_master WHERE type = 'table' AND name = {name}")
             .SingleAsync(token);
+    }
+
+    // What a provider setting that changes the mapping does to the model, done by hand.
+    private sealed class OneMoreIndex : RelationalModelCustomizer
+    {
+        public OneMoreIndex(ModelCustomizerDependencies dependencies)
+            : base(dependencies)
+        {
+
+        }
+
+        public override void Customize(ModelBuilder modelBuilder, DbContext context)
+        {
+            base.Customize(modelBuilder, context);
+
+            modelBuilder.Entity<Subscriber>().HasIndex(subscriber => subscriber.CreatedAt);
+        }
     }
 
     private sealed class NoServices : IServiceProvider

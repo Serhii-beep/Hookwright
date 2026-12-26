@@ -18,17 +18,22 @@ namespace Hookwright.Hosting;
 /// </remarks>
 internal sealed class StoreMigrationService : IHostedLifecycleService
 {
+    private static readonly TimeSpan Slow = TimeSpan.FromSeconds(30);
+
     private readonly IHookwrightStore _store;
     private readonly StoreOptions _options;
+    private readonly TimeProvider _time;
     private readonly ILogger<StoreMigrationService> _logger;
 
     public StoreMigrationService(
         IHookwrightStore store,
         IOptions<HookwrightOptions> options,
+        TimeProvider timeProvider,
         ILogger<StoreMigrationService> logger)
     {
         _store = store;
         _options = options.Value.Store;
+        _time = timeProvider;
         _logger = logger;
     }
 
@@ -40,7 +45,19 @@ internal sealed class StoreMigrationService : IHostedLifecycleService
         }
 
         HostingLog.Migrating(_logger);
-        await _store.MigrateAsync(cancellationToken).ConfigureAwait(false);
+
+        using CancellationTokenSource watching = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task migrating = _store.MigrateAsync(cancellationToken);
+        Task slow = Task.Delay(Slow, _time, watching.Token);
+
+        if (await Task.WhenAny(migrating, slow).ConfigureAwait(false) == slow && !cancellationToken.IsCancellationRequested)
+        {
+            HostingLog.StillMigrating(_logger, Slow.TotalSeconds);
+        }
+
+        await watching.CancelAsync().ConfigureAwait(false);
+        await migrating.ConfigureAwait(false);
+
         HostingLog.Migrated(_logger);
     }
 

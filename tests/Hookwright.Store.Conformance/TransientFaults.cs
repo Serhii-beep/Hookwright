@@ -11,6 +11,7 @@ public sealed class TransientFaults : DbTransactionInterceptor, ISaveChangesInte
     private int _answer;
     private int _afterCommit;
     private int _statement;
+    private int _read;
     private int _thrown;
     private int _savepoints;
 
@@ -41,6 +42,22 @@ public sealed class TransientFaults : DbTransactionInterceptor, ISaveChangesInte
     public void FailTheStatementAfterTheNextCommit()
     {
         Volatile.Write(ref _afterCommit, 1);
+    }
+
+    public void FailNextRead()
+    {
+        Volatile.Write(ref _read, 1);
+    }
+
+    public ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+        DbCommand command,
+        CommandEventData eventData,
+        InterceptionResult<DbDataReader> result,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIf(ref _read, "The connection was lost under a query.");
+
+        return ValueTask.FromResult(result);
     }
 
     public ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
