@@ -6,6 +6,7 @@ using Hookwright.Core.Subscribers;
 using Hookwright.EntityFrameworkCore;
 using Hookwright.EntityFrameworkCore.Stores;
 using Hookwright.Signing;
+using Hookwright.Sqlite;
 
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -27,9 +28,12 @@ internal sealed class SqliteDispatchDatabase : IAsyncDisposable
         Options = new DbContextOptionsBuilder<HookwrightDbContext>().UseSqlite($"Data Source={_path}")
             .AddInterceptors(new BusyTimeout())
             .Options;
+        Store = new EfStore(Options, static context => new SqliteDeliveryLeaseStore(context));
     }
 
     public DbContextOptions<HookwrightDbContext> Options { get; }
+
+    public EfStore Store { get; }
 
     public static async Task<SqliteDispatchDatabase> CreateAsync(CancellationToken token)
     {

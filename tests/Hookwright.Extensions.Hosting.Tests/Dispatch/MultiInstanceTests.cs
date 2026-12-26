@@ -10,7 +10,9 @@ using Hookwright.Dispatch;
 using Hookwright.EntityFrameworkCore;
 using Hookwright.EntityFrameworkCore.Stores;
 using Hookwright.Extensions.Hosting.Tests.Dispatch.Helpers;
+using Hookwright.Hosting;
 using Hookwright.Signing;
+using Hookwright.Sqlite;
 
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -131,7 +133,8 @@ public sealed class MultiInstanceTests : IAsyncLifetime
 
     private SessionPerCallLeaseStore Store()
     {
-        return new SessionPerCallLeaseStore(_contextOptions);
+        return new SessionPerCallLeaseStore(
+            new EfStore(_contextOptions, static context => new SqliteDeliveryLeaseStore(context)));
     }
 
     private async Task<int> CountHeldAsync(string leaseOwner, CancellationToken token)

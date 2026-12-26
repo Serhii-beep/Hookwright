@@ -8,6 +8,7 @@ using Hookwright.Core.Endpoints;
 using Hookwright.Core.Transport;
 using Hookwright.Dispatch;
 using Hookwright.Extensions.Hosting.Tests.Dispatch.Helpers;
+using Hookwright.Hosting;
 using Hookwright.Signing;
 
 using Microsoft.AspNetCore.Http;
@@ -169,7 +170,7 @@ public sealed class DispatchOrderTests
 
     private static DispatchPipeline CreatePipeline(SqliteDispatchDatabase database, IDeliveryTransport transport, string workerId)
     {
-        SessionPerCallLeaseStore store = new(database.Options);
+        SessionPerCallLeaseStore store = new(database.Store);
         EndpointCircuits circuits = new(Options, new CircuitOptions());
         DeliveryClaimer claimer = new(store, Options, circuits, workerId, TimeProvider.System, NullLogger<DeliveryClaimer>.Instance);
         DeliveryWorker worker = new(

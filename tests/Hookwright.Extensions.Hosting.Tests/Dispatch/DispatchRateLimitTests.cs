@@ -7,6 +7,7 @@ using Hookwright.Core.Endpoints;
 using Hookwright.Core.Transport;
 using Hookwright.Dispatch;
 using Hookwright.Extensions.Hosting.Tests.Dispatch.Helpers;
+using Hookwright.Hosting;
 using Hookwright.Signing;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -106,7 +107,7 @@ public sealed class DispatchRateLimitTests
 
     private static DispatchPipeline CreatePipeline(SqliteDispatchDatabase database, IDeliveryTransport transport)
     {
-        SessionPerCallLeaseStore store = new(database.Options);
+        SessionPerCallLeaseStore store = new(database.Store);
         EndpointCircuits circuits = new(Options, new CircuitOptions());
         DeliveryClaimer claimer = new(store, Options, circuits, Worker, TimeProvider.System, NullLogger<DeliveryClaimer>.Instance);
         DeliveryWorker worker = new(

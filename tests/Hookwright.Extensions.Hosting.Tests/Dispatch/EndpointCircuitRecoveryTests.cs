@@ -6,6 +6,7 @@ using Hookwright.Core.Endpoints;
 using Hookwright.Core.Transport;
 using Hookwright.Dispatch;
 using Hookwright.Extensions.Hosting.Tests.Dispatch.Helpers;
+using Hookwright.Hosting;
 using Hookwright.Signing;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -116,7 +117,7 @@ public sealed class EndpointCircuitRecoveryTests
 
     private static DispatchPipeline CreatePipeline(SqliteDispatchDatabase database, IDeliveryTransport transport)
     {
-        SessionPerCallLeaseStore store = new(database.Options);
+        SessionPerCallLeaseStore store = new(database.Store);
         EndpointCircuits circuits = new(Options, Circuit);
         RetrySchedule quickly = new(Enumerable.Repeat(TimeSpan.FromMilliseconds(200), 20), jitterFactor: 0);
         DeliveryClaimer claimer = new(store, Options, circuits, Worker, TimeProvider.System, NullLogger<DeliveryClaimer>.Instance);
