@@ -19,6 +19,7 @@ updates:
       efcore:
         patterns:
         - "Microsoft.EntityFrameworkCore.*"
+        - "Microsoft.AspNetCore.DataProtection"
         - "Microsoft.Extensions.Hosting"
         - "Microsoft.Extensions.Hosting.Abstractions"
         - "Microsoft.Extensions.Logging.Abstractions"
@@ -28,6 +29,9 @@ updates:
         update-types:
           - version-update:semver-major
       - dependency-name: "Microsoft.EntityFrameworkCore.*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "Microsoft.AspNetCore.*"
         update-types:
           - version-update:semver-major
       - dependency-name: "Npgsql.EntityFrameworkCore.PostgreSQL"

@@ -8,9 +8,11 @@ using Hookwright.Core.Transport;
 using Hookwright.EntityFrameworkCore.Stores;
 using Hookwright.Extensions.Hosting.Tests.Dispatch.Helpers;
 using Hookwright.Extensions.Hosting.Tests.Hosting.Helpers;
+using Hookwright.Hosting;
 using Hookwright.Signing;
 using Hookwright.Sqlite;
 
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -65,19 +67,6 @@ public sealed class AddHookwrightTests
 
         refused.Failures.ShouldContain(problem => problem.StartsWith("Delivery: BatchSize", StringComparison.Ordinal));
         refused.Failures.ShouldContain(problem => problem.StartsWith("Circuit: Cooldown", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task StartAsync_GivenNoSecretProtector_FailsBecauseTheEngineCannotBeBuilt()
-    {
-        HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(null);
-        builder.Services.AddHookwright(options => options.Store.Factory = _ => new RecordingStore());
-        using IHost host = builder.Build();
-
-        InvalidOperationException refused = await Should.ThrowAsync<InvalidOperationException>(
-            () => host.StartAsync(TestContext.Current.CancellationToken));
-
-        refused.Message.ShouldContain(nameof(ISecretProtector));
     }
 
     [Fact]
@@ -274,6 +263,51 @@ public sealed class AddHookwrightTests
     }
 
     [Fact]
+    public void AddHookwright_GivenNoProtectorOfTheHostsOwn_KeepsSecretsWithDataProtection()
+    {
+        ServiceCollection services = new();
+        services.AddLogging();
+
+        services.AddHookwright(options => options.Store.Factory = _ => new RecordingStore());
+
+        services.ShouldContain(service => service.ServiceType == typeof(IDataProtectionProvider));
+        services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        using ServiceProvider provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+        ISecretProtector protector = provider.GetRequiredService<ISecretProtector>();
+        WebhookSecret secret = WebhookSecret.Generate();
+        string kept = protector.Protect(secret);
+
+        kept.ShouldNotContain(Convert.ToBase64String(secret.Key));
+        protector.Unprotect(kept).Reveal().ShouldBe(secret.Reveal());
+    }
+
+    [Fact]
+    public void AddHookwright_GivenOnlyAProtectorRegisteredUnderAKey_StillAddsItsOwn()
+    {
+        ServiceCollection services = new();
+        services.AddKeyedSingleton<ISecretProtector, PlaintextSecretProtector>("another");
+
+        services.AddHookwright(options => options.Store.Factory = _ => new RecordingStore());
+
+        services.ShouldContain(service => service.ServiceType == typeof(ISecretProtector)
+            && service.ImplementationType == typeof(DataProtectionSecretProtector));
+    }
+
+    [Fact]
+    public void AddHookwright_GivenAProtectorTheHostRegisteredFirst_LeavesDataProtectionOut()
+    {
+        ServiceCollection services = new();
+        services.AddSingleton<ISecretProtector, PlaintextSecretProtector>();
+
+        services.AddHookwright(options => options.Store.Factory = _ => new RecordingStore());
+
+        services.ShouldNotContain(service => service.ServiceType == typeof(IDataProtectionProvider));
+        using ServiceProvider provider = services.BuildServiceProvider();
+        provider.GetRequiredService<ISecretProtector>().ShouldBeOfType<PlaintextSecretProtector>();
+    }
+
+    [Fact]
     public void AddHookwright_Always_GivesEachScopeAPublisherOfItsOwn()
     {
         ServiceCollection services = new();
@@ -331,7 +365,8 @@ public sealed class AddHookwrightTests
         services.AddHookwright(options => options.Delivery.BatchSize = 7);
 
         using ServiceProvider provider = services.BuildServiceProvider();
-        services.Count(service => service.ServiceType == typeof(IHostedService)).ShouldBe(2);
+        services.Count(service => service.ImplementationType == typeof(DispatcherHostedService)).ShouldBe(1);
+        services.Count(service => service.ImplementationType == typeof(StoreMigrationService)).ShouldBe(1);
         provider.GetRequiredService<IOptions<HookwrightOptions>>().Value.Delivery.BatchSize.ShouldBe(7);
     }
 

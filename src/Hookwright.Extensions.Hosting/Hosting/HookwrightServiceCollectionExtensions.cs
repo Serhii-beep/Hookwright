@@ -29,12 +29,19 @@ public static class HookwrightServiceCollectionExtensions
     /// </param>
     /// <returns>A builder for the parts a host supplies itself.</returns>
     /// <remarks>
+    /// <para>
     /// The configuration is checked as the host starts, and a host with a problem in it does not
     /// start. Anything the host registered for itself is left as it is: a transport, a retry
     /// policy, a signer, a payload serialiser, a destination policy, a clock. Such a part is asked
     /// for once and used for as long as the host runs, from several threads at once, so it is
-    /// registered as a singleton and keeps nothing that belongs to one request. The host has to
-    /// register an <see cref="ISecretProtector"/>, which is how signing secrets are kept.
+    /// registered as a singleton and keeps nothing that belongs to one request.
+    /// </para>
+    /// <para>
+    /// Signing secrets are stored encrypted with Data Protection, which this adds unless the host
+    /// has registered an <see cref="ISecretProtector"/> of its own before the call. A secret can
+    /// be read only where the key it was protected with is held, so the key ring has to outlast
+    /// the process and be shared by every instance.
+    /// </para>
     /// </remarks>
     public static HookwrightBuilder AddHookwright(this IServiceCollection services, Action<HookwrightOptions> configure)
     {
@@ -53,6 +60,12 @@ public static class HookwrightServiceCollectionExtensions
         services.TryAddSingleton<IDestinationPolicy>(static provider => new DefaultDestinationPolicy(Configured(provider).Security));
         services.TryAddSingleton<SsrfGuard>();
         services.TryAddSingleton<IDeliveryTransport, HostedHttpTransport>();
+
+        if (!services.Any(static service => service.ServiceType == typeof(ISecretProtector) && !service.IsKeyedService))
+        {
+            services.AddDataProtection();
+            services.AddSingleton<ISecretProtector, DataProtectionSecretProtector>();
+        }
 
         services.TryAddSingleton<IPayloadSerializer>(static _ => new JsonPayloadSerializer());
         services.TryAddSingleton<PublishClock>();

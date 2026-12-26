@@ -32,7 +32,8 @@ public sealed class WebFrameworkTests
                 .SelectMany(assembly => assembly.GetReferencedAssemblies()
                     .Select(reference => reference.Name)
                     .OfType<string>()
-                    .Where(name => name.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal))
+                    .Where(name => name.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal)
+                        && !name.StartsWith("Microsoft.AspNetCore.DataProtection", StringComparison.Ordinal))
                     .Select(name => $"{assembly.GetName().Name} references {name}"))
         ];
 
