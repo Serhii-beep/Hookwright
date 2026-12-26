@@ -5,6 +5,7 @@ using Hookwright.Store.Conformance;
 
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 
 using Testcontainers.MsSql;
@@ -14,8 +15,14 @@ namespace Hookwright.SqlServer.Tests;
 internal sealed class SqlServerStoreHarness : IStoreHarness
 {
     private readonly string _database = $"hw_{Guid.CreateVersion7():N}"[..20];
+    private readonly IInterceptor[] _interceptors;
 
     private MsSqlContainer? _server;
+
+    public SqlServerStoreHarness(params IInterceptor[] interceptors)
+    {
+        _interceptors = interceptors;
+    }
 
     public async Task InitialiseAsync()
     {
@@ -71,6 +78,9 @@ internal sealed class SqlServerStoreHarness : IStoreHarness
             InitialCatalog = _database
         };
 
-        return SqlServerHookwrightOptionsExtensions.ContextOptions(connectionString.ConnectionString, configure);
+        DbContextOptions<HookwrightDbContext> options =
+            SqlServerHookwrightOptionsExtensions.ContextOptions(connectionString.ConnectionString, configure);
+
+        return new DbContextOptionsBuilder<HookwrightDbContext>(options).AddInterceptors(_interceptors).Options;
     }
 }

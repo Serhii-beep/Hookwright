@@ -21,10 +21,11 @@ public static class SqlServerHookwrightOptionsExtensions
     /// <returns><paramref name="options"/>, for chaining.</returns>
     /// <remarks>
     /// A call that fails for a reason that passes, a connection that dropped or a deadlock, is tried
-    /// again by the provider's own execution strategy within the provider's own limits: six more
-    /// times, with waits between them that add up to about a minute. A publish waits as long
-    /// before it fails. <paramref name="configure"/> can set other limits with
-    /// <c>EnableRetryOnFailure</c>, or name another strategy.
+    /// again within the provider's own limits: six more times, with waits between them that add up
+    /// to about a minute. A publish waits as long before it fails. What passes is what the
+    /// provider's execution strategy lists, and besides that a session that is gone: killed, or
+    /// lost with its connection in the middle of a transaction. <paramref name="configure"/> can
+    /// name another strategy, or go back to the provider's own with <c>EnableRetryOnFailure</c>.
     /// </remarks>
 
     public static HookwrightOptions UseSqlServer(
@@ -54,7 +55,7 @@ public static class SqlServerHookwrightOptionsExtensions
             {
                 sqlServer.MigrationsAssembly(typeof(SqlServerDeliveryLeaseStore).Assembly.GetName().Name);
                 sqlServer.MigrationsHistoryTable(HookwrightTables.MigrationsHistory);
-                sqlServer.EnableRetryOnFailure();
+                sqlServer.ExecutionStrategy(static dependencies => new LostConnectionRetryingStrategy(dependencies));
                 configure?.Invoke(sqlServer);
             })
             .Options;

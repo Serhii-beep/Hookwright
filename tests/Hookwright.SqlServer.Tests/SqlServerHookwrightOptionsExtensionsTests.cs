@@ -1,5 +1,6 @@
 ﻿using Hookwright.EntityFrameworkCore;
 
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -22,6 +23,22 @@ public sealed class SqlServerHookwrightOptionsExtensionsTests
             sqlServer => sqlServer.ExecutionStrategy(dependencies => new NonRetryingExecutionStrategy(dependencies)));
 
         context.Database.CreateExecutionStrategy().RetriesOnFailure.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void UseSqlServer_Always_TriesAgainWhenTheSessionIsGone()
+    {
+        using HookwrightDbContext context = Context(null);
+
+        context.Database.CreateExecutionStrategy().ShouldBeOfType<LostConnectionRetryingStrategy>();
+    }
+
+    [Fact]
+    public void UseSqlServer_GivenTheProvidersOwnRetry_GoesBackToIt()
+    {
+        using HookwrightDbContext context = Context(sqlServer => sqlServer.EnableRetryOnFailure());
+
+        context.Database.CreateExecutionStrategy().ShouldBeOfType<SqlServerRetryingExecutionStrategy>();
     }
 
     private static HookwrightDbContext Context(Action<SqlServerDbContextOptionsBuilder>? configure)
