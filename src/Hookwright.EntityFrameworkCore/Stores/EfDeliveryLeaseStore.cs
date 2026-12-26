@@ -87,8 +87,15 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
 
         if (blocked.Length > 0)
         {
-            await BlockBehindAsync(blocked, cancellationToken).ConfigureAwait(false);
-            await UnblockNextAsync(blocked, cancellationToken).ConfigureAwait(false);
+            await RetriedAsync(
+                async token =>
+                {
+                    await BlockBehindAsync(blocked, token).ConfigureAwait(false);
+
+                    return await UnblockNextAsync(blocked, token).ConfigureAwait(false);
+                },
+                cancellationToken)
+                .ConfigureAwait(false);
         }
 
         IReadOnlyList<ClaimedDelivery> claimed = await ProjectClaimedAsync(
@@ -140,7 +147,10 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
 
         if (finished.Length > 0)
         {
-            report = report with { Unblocked = await UnblockNextAsync(finished, cancellationToken).ConfigureAwait(false) };
+            int unblocked = await RetriedAsync(token => UnblockNextAsync(finished, token), cancellationToken)
+                .ConfigureAwait(false);
+
+            report = report with { Unblocked = unblocked };
         }
 
         return report;
@@ -468,6 +478,13 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
                     .SetProperty(delivery => delivery.LeaseExpiresAt, (DateTimeOffset?)null),
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    // EF Core hands a query, a save and a bulk update to the context's execution strategy by
+    // itself. A statement that a provider wrote out, it runs as it is, so those go through here.
+    private Task<int> RetriedAsync(Func<CancellationToken, Task<int>> statement, CancellationToken cancellationToken)
+    {
+        return Context.Database.CreateExecutionStrategy().ExecuteAsync(statement, cancellationToken);
     }
 
     private async Task<CompletionReport> WriteAsync(

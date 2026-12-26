@@ -4,11 +4,13 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Hookwright.Store.Conformance;
 
-public sealed class TransientFaults : DbTransactionInterceptor, ISaveChangesInterceptor
+public sealed class TransientFaults : DbTransactionInterceptor, ISaveChangesInterceptor, IDbCommandInterceptor
 {
     private int _save;
     private int _commit;
     private int _answer;
+    private int _afterCommit;
+    private int _statement;
     private int _thrown;
     private int _savepoints;
 
@@ -29,6 +31,30 @@ public sealed class TransientFaults : DbTransactionInterceptor, ISaveChangesInte
     public void LoseNextCommitAnswer()
     {
         Volatile.Write(ref _answer, 1);
+    }
+
+    public void FailNextStatement()
+    {
+        Volatile.Write(ref _statement, 1);
+    }
+
+    public void FailTheStatementAfterTheNextCommit()
+    {
+        Volatile.Write(ref _afterCommit, 1);
+    }
+
+    public ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+        DbCommand command,
+        CommandEventData eventData,
+        InterceptionResult<int> result,
+        CancellationToken cancellationToken = default)
+    {
+        if (eventData.CommandSource == CommandSource.ExecuteSqlRaw)
+        {
+            ThrowIf(ref _statement, "The connection was lost under a statement the provider wrote out.");
+        }
+
+        return ValueTask.FromResult(result);
     }
 
     public ValueTask<InterceptionResult<int>> SavingChangesAsync(
@@ -68,6 +94,11 @@ public sealed class TransientFaults : DbTransactionInterceptor, ISaveChangesInte
         CancellationToken cancellationToken = default)
     {
         ThrowIf(ref _answer, "The commit reached the database and its answer never came back.");
+
+        if (Interlocked.Exchange(ref _afterCommit, 0) == 1)
+        {
+            Volatile.Write(ref _statement, 1);
+        }
 
         return Task.CompletedTask;
     }

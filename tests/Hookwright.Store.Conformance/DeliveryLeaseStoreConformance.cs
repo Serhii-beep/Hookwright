@@ -957,6 +957,45 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
     }
 
     [Fact]
+    public async Task ClaimAsync_GivenAFailureThatPassesWhileDeliveriesAreSetAside_StillHandsOutWhatItClaimed()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        TransientFaults faults = new();
+        WebhookEndpoint endpoint = await RegisterAsync();
+        DeliveryId first = await PublishAsync(endpoint, "order-1", Now.AddSeconds(-2));
+        await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1));
+        faults.FailNextStatement();
+
+        await using IStoreSession worker = OpenSession(faults);
+        ClaimedBatch batch = await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, Round(10), token);
+
+        faults.Thrown.ShouldBe(1);
+        batch.Deliveries.ShouldHaveSingleItem().DeliveryId.ShouldBe(first);
+        batch.Blocked.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_GivenAFailureThatPassesAfterTheBatchIsWritten_StillReportsTheBatch()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        TransientFaults faults = new();
+        WebhookEndpoint endpoint = await RegisterAsync();
+        await PublishAsync(endpoint, "order-1", Now.AddSeconds(-2));
+        await PublishAsync(endpoint, "order-1", Now.AddSeconds(-1));
+
+        await using IStoreSession worker = OpenSession(faults);
+        ClaimedDelivery first = (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token)).ShouldHaveSingleItem();
+        faults.FailTheStatementAfterTheNextCommit();
+
+        CompletionReport report = await worker.Deliveries.CompleteAsync(
+            Worker, [Completion(first, new RetryDecision.Succeeded(), Now)], token);
+
+        faults.Thrown.ShouldBe(1);
+        report.Applied.ShouldBe(1);
+        report.Unblocked.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task ClaimAsync_GivenTheSameKeyOnTwoEndpoints_KeepsAnOrderForEach()
     {
         WebhookEndpoint one = await RegisterAsync();
