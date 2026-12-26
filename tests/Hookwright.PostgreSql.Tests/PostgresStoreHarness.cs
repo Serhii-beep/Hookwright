@@ -6,6 +6,7 @@ using Hookwright.Store.Conformance;
 using Microsoft.EntityFrameworkCore;
 
 using Npgsql;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 
 using Testcontainers.PostgreSql;
 
@@ -27,13 +28,20 @@ internal sealed class PostgresStoreHarness : IStoreHarness
         await using NpgsqlCommand create = new($"CREATE DATABASE \"{_database}\"", connection);
         await create.ExecuteNonQueryAsync();
 
-        await using HookwrightDbContext context = CreateContext();
+        await using HookwrightDbContext context = new(Options(null));
         await context.Database.EnsureCreatedAsync();
     }
 
     public IStoreSession OpenSession()
     {
-        return new PostgresStoreSession(CreateContext());
+        return Store(Options(null)).OpenSession();
+    }
+
+    public IStoreSession OpenSession(TransientFaults faults)
+    {
+        DbContextOptions<HookwrightDbContext> retrying = Options(npgsql => npgsql.EnableRetryOnFailure());
+
+        return Store(new DbContextOptionsBuilder<HookwrightDbContext>(retrying).AddInterceptors(faults).Options).OpenSession();
     }
 
     public async ValueTask DisposeAsync()
@@ -50,47 +58,18 @@ internal sealed class PostgresStoreHarness : IStoreHarness
         await drop.ExecuteNonQueryAsync();
     }
 
-    private HookwrightDbContext CreateContext()
+    private static EfStore Store(DbContextOptions<HookwrightDbContext> options)
+    {
+        return new EfStore(options, static context => new PostgresDeliveryLeaseStore(context));
+    }
+
+    private DbContextOptions<HookwrightDbContext> Options(Action<NpgsqlDbContextOptionsBuilder>? configure)
     {
         NpgsqlConnectionStringBuilder connectionString = new(_server!.GetConnectionString())
         {
             Database = _database
         };
 
-        return new HookwrightDbContext(
-            new DbContextOptionsBuilder<HookwrightDbContext>()
-                .UseNpgsql(connectionString.ConnectionString)
-                .Options);
-    }
-
-    private sealed class PostgresStoreSession : IStoreSession
-    {
-        private readonly HookwrightDbContext _context;
-
-        public PostgresStoreSession(HookwrightDbContext context)
-        {
-            _context = context;
-
-            Subscribers = new EfSubscriberStore(context);
-            Endpoints = new EfEndpointStore(context);
-            Events = new EfEventStore(context);
-            Deliveries = new PostgresDeliveryLeaseStore(context);
-            Retention = new EfRetentionStore(context);
-        }
-
-        public ISubscriberStore Subscribers { get; }
-
-        public IWebhookEndpointStore Endpoints { get; }
-
-        public IWebhookEventStore Events { get; }
-
-        public IDeliveryLeaseStore Deliveries { get; }
-
-        public IRetentionStore Retention { get; }
-
-        public async ValueTask DisposeAsync()
-        {
-            await _context.DisposeAsync();
-        }
+        return PostgresHookwrightOptionsExtensions.ContextOptions(connectionString.ConnectionString, configure);
     }
 }

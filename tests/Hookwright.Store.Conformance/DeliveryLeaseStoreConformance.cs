@@ -537,6 +537,51 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
         (await CountAttemptsAsync(reader)).ShouldBe(2);
     }
 
+    [Fact]
+    public async Task CompleteAsync_GivenAFailureThatPassesWhileTheBatchIsWritten_WritesTheBatchOnce()
+    {
+        TransientFaults faults = new();
+        faults.FailNextSave();
+
+        await WritesTheBatchOnceAsync(faults);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_GivenACommitThatNeverArrives_WritesTheBatchOnce()
+    {
+        TransientFaults faults = new();
+        faults.FailNextCommit();
+
+        await WritesTheBatchOnceAsync(faults);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_GivenACommitWhoseAnswerIsLost_ReportsTheBatchItWroteAndWritesNoneOfItAgain()
+    {
+        TransientFaults faults = new();
+        faults.LoseNextCommitAnswer();
+
+        await WritesTheBatchOnceAsync(faults);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_GivenACommitThatNeverArrivesAndABatchWithNoAttempt_WritesTheBatchOnce()
+    {
+        TransientFaults faults = new();
+        faults.FailNextCommit();
+
+        await WritesABatchWithNoAttemptOnceAsync(faults);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_GivenACommitWhoseAnswerIsLostAndABatchWithNoAttempt_ReportsTheBatchItWrote()
+    {
+        TransientFaults faults = new();
+        faults.LoseNextCommitAnswer();
+
+        await WritesABatchWithNoAttemptOnceAsync(faults);
+    }
+
     [Theory]
     [InlineData(2, EndpointHealth.Healthy)]
     [InlineData(3, EndpointHealth.Degraded)]
@@ -1175,6 +1220,63 @@ public abstract class DeliveryLeaseStoreConformance : StoreConformance
         (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token))
             .ShouldHaveSingleItem()
             .DeliveryId.ShouldBe(waiting);
+    }
+
+    private async Task WritesTheBatchOnceAsync(TransientFaults faults)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        WebhookEndpoint failing = await SeedAsync(2);
+        WebhookEndpoint retiring = await SeedAsync(1);
+
+        await using IStoreSession worker = OpenSession(faults);
+        ILookup<WebhookEndpointId, ClaimedDelivery> claimed = (await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token))
+            .ToLookup(delivery => delivery.EndpointId);
+
+        CompletionReport report = await worker.Deliveries.CompleteAsync(
+            Worker,
+            [
+                .. claimed[failing.Id].Select(delivery => Failure(delivery, Now.AddSeconds(1))),
+                Retirement(claimed[retiring.Id].Single(), "The endpoint has failed continuously since 2025-12-27.", Now.AddSeconds(1))
+            ],
+            token);
+
+        faults.Thrown.ShouldBe(1);
+        faults.Savepoints.ShouldBe(0);
+        report.Applied.ShouldBe(3);
+        report.Retired.ShouldHaveSingleItem().Id.ShouldBe(retiring.Id);
+
+        (await FindAsync(failing.Id)).ConsecutiveFailures.ShouldBe(2);
+        (await FindAsync(retiring.Id)).IsEnabled.ShouldBeFalse();
+
+        await using IStoreSession reader = OpenSession();
+        (await reader.Deliveries.ReclaimExpiredLeasesAsync(Now + Lease + TimeSpan.FromMinutes(1), token)).ShouldBeEmpty();
+        (await CountAttemptsAsync(reader)).ShouldBe(3);
+    }
+
+    private async Task WritesABatchWithNoAttemptOnceAsync(TransientFaults faults)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        DateTimeOffset dueAt = Now.AddSeconds(30);
+        await SeedAsync(2);
+
+        await using IStoreSession worker = OpenSession(faults);
+        IReadOnlyList<ClaimedDelivery> claimed = await worker.Deliveries.ClaimAsync(Worker, 10, Lease, Now, token);
+        claimed.Count.ShouldBe(2);
+
+        CompletionReport report = await worker.Deliveries.CompleteAsync(
+            Worker,
+            [DeliveryCompletion.Deferred(claimed[0], dueAt), DeliveryCompletion.Cancelled(claimed[1], Now.AddSeconds(1))],
+            token);
+
+        faults.Thrown.ShouldBe(1);
+        report.Applied.ShouldBe(2);
+
+        await using IStoreSession later = OpenSession();
+        ClaimedDelivery deferred = (await later.Deliveries.ClaimAsync("web-02:4242:a1b2c3", 10, Lease, dueAt, token))
+            .ShouldHaveSingleItem();
+
+        deferred.DeliveryId.ShouldBe(claimed[0].DeliveryId);
+        deferred.AttemptCount.ShouldBe(1);
     }
 
     private async Task<WebhookEndpoint> SeedAsync(int count)

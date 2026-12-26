@@ -7,4 +7,6 @@ public interface IStoreHarness : IAsyncDisposable
     Task InitialiseAsync();
 
     IStoreSession OpenSession();
+
+    IStoreSession OpenSession(TransientFaults faults);
 }

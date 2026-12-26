@@ -4,7 +4,6 @@ using Hookwright.Core.Events;
 using Hookwright.Core.Storage;
 
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Hookwright.EntityFrameworkCore.Stores;
 
@@ -125,34 +124,14 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
             return new CompletionReport(0, []);
         }
 
-        IDbContextTransaction? transaction = Context.Database.CurrentTransaction is null
-            ? await Context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false)
-            : null;
-        CompletionReport report;
-
-        try
-        {
-            int applied = await UpdateDeliveriesAsync(leaseOwner, completions, cancellationToken).ConfigureAwait(false);
-            await UpdateEndpointsAsync(completions, cancellationToken).ConfigureAwait(false);
-            List<WebhookEndpoint> retired = await RetireAsync(completions, cancellationToken).ConfigureAwait(false);
-
-            Context.AddRange(completions.Select(completion => completion.Attempt).OfType<DeliveryAttempt>());
-            await Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-            if (transaction is not null)
-            {
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            report = new CompletionReport(applied, retired);
-        }
-        finally
-        {
-            if (transaction is not null)
-            {
-                await transaction.DisposeAsync().ConfigureAwait(false);
-            }
-        }
+        CompletionReport report = Context.Database.CurrentTransaction is null
+            ? await Context.Database.CreateExecutionStrategy()
+                .ExecuteInTransactionAsync(
+                    token => WriteAsync(leaseOwner, completions, token),
+                    token => IsWrittenAsync(leaseOwner, completions, token),
+                    cancellationToken)
+                .ConfigureAwait(false)
+            : await WriteAsync(leaseOwner, completions, cancellationToken).ConfigureAwait(false);
 
         Guid[] finished =
         [
@@ -488,6 +467,58 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
                     .SetProperty(delivery => delivery.LeaseOwner, (string?)null)
                     .SetProperty(delivery => delivery.LeaseExpiresAt, (DateTimeOffset?)null),
                 cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<CompletionReport> WriteAsync(
+        string leaseOwner,
+        IReadOnlyList<DeliveryCompletion> completions,
+        CancellationToken cancellationToken)
+    {
+        int applied = await UpdateDeliveriesAsync(leaseOwner, completions, cancellationToken).ConfigureAwait(false);
+        await UpdateEndpointsAsync(completions, cancellationToken).ConfigureAwait(false);
+        List<WebhookEndpoint> retired = await RetireAsync(completions, cancellationToken).ConfigureAwait(false);
+        DeliveryAttempt[] attempts = [.. completions.Select(completion => completion.Attempt).OfType<DeliveryAttempt>()];
+        bool savepoints = Context.Database.AutoSavepointsEnabled;
+
+        Context.Database.AutoSavepointsEnabled = false;
+        Context.AddRange(attempts);
+
+        try
+        {
+            await Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Context.Database.AutoSavepointsEnabled = savepoints;
+
+            foreach (object tracked in retired.Concat<object>(attempts))
+            {
+                Context.Entry(tracked).State = EntityState.Detached;
+            }
+        }
+
+        return new CompletionReport(applied, retired);
+    }
+
+    private async Task<bool> IsWrittenAsync(
+        string leaseOwner,
+        IReadOnlyList<DeliveryCompletion> completions,
+        CancellationToken cancellationToken)
+    {
+        DeliveryAttempt? attempt = completions.Select(completion => completion.Attempt).OfType<DeliveryAttempt>().FirstOrDefault();
+
+        if (attempt is not null)
+        {
+            return await Context.Set<DeliveryAttempt>()
+                .AnyAsync(written => written.Id == attempt.Id, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        DeliveryId[] ids = [.. completions.Select(completion => completion.DeliveryId)];
+
+        return !await Context.Set<Delivery>()
+            .AnyAsync(delivery => ids.Contains(delivery.Id) && delivery.LeaseOwner == leaseOwner, cancellationToken)
             .ConfigureAwait(false);
     }
 

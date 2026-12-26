@@ -25,6 +25,11 @@ public abstract class StoreConformance : IAsyncLifetime
         return _harness.OpenSession();
     }
 
+    protected IStoreSession OpenSession(TransientFaults faults)
+    {
+        return _harness.OpenSession(faults);
+    }
+
     protected static async Task<WebhookEndpoint> RegisterEndpointAsync(
         IStoreSession session,
         CancellationToken cancellationToken,

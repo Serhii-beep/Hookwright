@@ -5,6 +5,7 @@ using Hookwright.Store.Conformance;
 
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 using Testcontainers.MsSql;
 
@@ -26,13 +27,20 @@ internal sealed class SqlServerStoreHarness : IStoreHarness
         await using SqlCommand create = new($"CREATE DATABASE [{_database}]", connection);
         await create.ExecuteNonQueryAsync();
 
-        await using HookwrightDbContext context = CreateContext();
+        await using HookwrightDbContext context = new(Options(null));
         await context.Database.EnsureCreatedAsync();
     }
 
     public IStoreSession OpenSession()
     {
-        return new SqlServerStoreSession(CreateContext());
+        return Store(Options(null)).OpenSession();
+    }
+
+    public IStoreSession OpenSession(TransientFaults faults)
+    {
+        DbContextOptions<HookwrightDbContext> retrying = Options(sqlServer => sqlServer.EnableRetryOnFailure());
+
+        return Store(new DbContextOptionsBuilder<HookwrightDbContext>(retrying).AddInterceptors(faults).Options).OpenSession();
     }
 
     public async ValueTask DisposeAsync()
@@ -51,47 +59,18 @@ internal sealed class SqlServerStoreHarness : IStoreHarness
         await drop.ExecuteNonQueryAsync();
     }
 
-    private HookwrightDbContext CreateContext()
+    private static EfStore Store(DbContextOptions<HookwrightDbContext> options)
+    {
+        return new EfStore(options, static context => new SqlServerDeliveryLeaseStore(context));
+    }
+
+    private DbContextOptions<HookwrightDbContext> Options(Action<SqlServerDbContextOptionsBuilder>? configure)
     {
         SqlConnectionStringBuilder connectionString = new(_server!.GetConnectionString())
         {
             InitialCatalog = _database
         };
 
-        return new HookwrightDbContext(
-            new DbContextOptionsBuilder<HookwrightDbContext>()
-                .UseSqlServer(connectionString.ConnectionString)
-                .Options);
-    }
-
-    private sealed class SqlServerStoreSession : IStoreSession
-    {
-        private readonly HookwrightDbContext _context;
-
-        public SqlServerStoreSession(HookwrightDbContext context)
-        {
-            _context = context;
-
-            Subscribers = new EfSubscriberStore(context);
-            Endpoints = new EfEndpointStore(context);
-            Events = new EfEventStore(context);
-            Deliveries = new SqlServerDeliveryLeaseStore(context);
-            Retention = new EfRetentionStore(context);
-        }
-
-        public ISubscriberStore Subscribers { get; }
-
-        public IWebhookEndpointStore Endpoints { get; }
-
-        public IWebhookEventStore Events { get; }
-
-        public IDeliveryLeaseStore Deliveries { get; }
-
-        public IRetentionStore Retention { get; }
-
-        public async ValueTask DisposeAsync()
-        {
-            await _context.DisposeAsync();
-        }
+        return SqlServerHookwrightOptionsExtensions.ContextOptions(connectionString.ConnectionString, configure);
     }
 }

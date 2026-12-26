@@ -5,6 +5,7 @@ using Hookwright.Store.Conformance;
 
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace Hookwright.Sqlite.Tests;
 
@@ -20,13 +21,21 @@ internal sealed class SqliteStoreHarness : IStoreHarness
         _keepAlive = new SqliteConnection(_connectionString);
         await _keepAlive.OpenAsync();
 
-        await using HookwrightDbContext context = CreateContext();
+        await using HookwrightDbContext context = new(Options(null));
         await context.Database.EnsureCreatedAsync();
     }
 
     public IStoreSession OpenSession()
     {
-        return new SqliteStoreSession(CreateContext());
+        return Store(Options(null)).OpenSession();
+    }
+
+    public IStoreSession OpenSession(TransientFaults faults)
+    {
+        DbContextOptions<HookwrightDbContext> retrying = Options(
+            sqlite => sqlite.ExecutionStrategy(dependencies => new RetryOnTimeout(dependencies)));
+
+        return Store(new DbContextOptionsBuilder<HookwrightDbContext>(retrying).AddInterceptors(faults).Options).OpenSession();
     }
 
     public async ValueTask DisposeAsync()
@@ -37,40 +46,13 @@ internal sealed class SqliteStoreHarness : IStoreHarness
         }
     }
 
-    private HookwrightDbContext CreateContext()
+    private static EfStore Store(DbContextOptions<HookwrightDbContext> options)
     {
-        return new HookwrightDbContext(
-            new DbContextOptionsBuilder<HookwrightDbContext>().UseSqlite(_connectionString).Options);
+        return new EfStore(options, static context => new SqliteDeliveryLeaseStore(context));
     }
 
-    private sealed class SqliteStoreSession : IStoreSession
+    private DbContextOptions<HookwrightDbContext> Options(Action<SqliteDbContextOptionsBuilder>? configure)
     {
-        private readonly HookwrightDbContext _context;
-
-        public SqliteStoreSession(HookwrightDbContext context)
-        {
-            _context = context;
-
-            Subscribers = new EfSubscriberStore(context);
-            Endpoints = new EfEndpointStore(context);
-            Events = new EfEventStore(context);
-            Deliveries = new SqliteDeliveryLeaseStore(context);
-            Retention = new EfRetentionStore(context);
-        }
-
-        public ISubscriberStore Subscribers { get; }
-
-        public IWebhookEndpointStore Endpoints { get; }
-
-        public IWebhookEventStore Events { get; }
-
-        public IDeliveryLeaseStore Deliveries { get; }
-
-        public IRetentionStore Retention { get; }
-
-        public async ValueTask DisposeAsync()
-        {
-            await _context.DisposeAsync();
-        }
+        return new DbContextOptionsBuilder<HookwrightDbContext>().UseSqlite(_connectionString, configure).Options;
     }
 }
