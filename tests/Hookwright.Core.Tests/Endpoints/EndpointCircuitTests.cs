@@ -505,7 +505,7 @@ public sealed class EndpointCircuitTests
         int refused = 0;
         Task[] workers =
         [
-            .. Enumerable.Range(0, 8).Select(_ => Task.Run(
+            .. Enumerable.Range(0, 8).Select(_ => Task.Factory.StartNew(
                 () =>
                 {
                     foreach (int _ in onTheirWay.GetConsumingEnumerable(token))
@@ -521,7 +521,9 @@ public sealed class EndpointCircuitTests
                         }
                     }
                 },
-                token))
+                token,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default))
         ];
 
         try
