@@ -93,6 +93,7 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
         }
 
         IReadOnlyList<ClaimedDelivery> claimed = await ProjectClaimedAsync(
+            leaseOwner,
             [.. ahead.Concat(behind).Where(taken => !taken.Blocked).Select(taken => DeliveryId.FromGuid(taken.Id))],
             now,
             cancellationToken)
@@ -346,9 +347,11 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
     }
 
     /// <summary>
-    /// Gathers everything a worker needs for deliveries it has just claimed.
+    /// Gathers everything a worker needs for deliveries it has just claimed, and leaves out any
+    /// that <paramref name="leaseOwner"/> no longer holds.
     /// </summary>
     protected async Task<IReadOnlyList<ClaimedDelivery>> ProjectClaimedAsync(
+        string leaseOwner,
         IReadOnlyList<DeliveryId> deliveryIds,
         DateTimeOffset now,
         CancellationToken cancellationToken)
@@ -364,7 +367,7 @@ public abstract class EfDeliveryLeaseStore : IDeliveryLeaseStore
 
         var rows = await Context.Set<Delivery>()
             .AsNoTracking()
-            .Where(delivery => ids.Contains(delivery.Id))
+            .Where(delivery => ids.Contains(delivery.Id) && delivery.LeaseOwner == leaseOwner)
             .Join(
                 Context.Set<WebhookEvent>().AsNoTracking(),
                 delivery => delivery.EventId,

@@ -13,6 +13,8 @@ namespace Hookwright.EntityFrameworkCore.Tests;
 
 public sealed class EfDeliveryLeaseStoreTests
 {
+    private const string Worker = "web-01:4242:a1b2c3";
+
     private static readonly DateTimeOffset Now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
     private sealed class TestLeaseStore : EfDeliveryLeaseStore
@@ -58,7 +60,7 @@ public sealed class EfDeliveryLeaseStoreTests
             DateTimeOffset now,
             CancellationToken cancellationToken)
         {
-            return ProjectClaimedAsync(deliveryIds, now, cancellationToken);
+            return ProjectClaimedAsync(Worker, deliveryIds, now, cancellationToken);
         }
     }
 
@@ -137,6 +139,38 @@ public sealed class EfDeliveryLeaseStoreTests
             .ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task ProjectClaimedAsync_GivenADeliveryWhoseLeaseWasTakenBackMeanwhile_LeavesItOut()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        await using SqliteConnection connection = TestDatabase.Open();
+        await using HookwrightDbContext context = await TestDatabase.CreateSchemaAsync(connection, token);
+        (Delivery delivery, ClaimedDelivery _) = await SeedClaimedAsync(context);
+
+        await context.Set<Delivery>().ExecuteUpdateAsync(
+            setters => setters
+                .SetProperty(taken => taken.State, DeliveryState.Pending)
+                .SetProperty(taken => taken.LeaseOwner, (string?)null)
+                .SetProperty(taken => taken.LeaseExpiresAt, (DateTimeOffset?)null),
+            token);
+
+        (await new TestLeaseStore(context).ProjectAsync([delivery.Id], Now, token)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ProjectClaimedAsync_GivenADeliveryAnotherWorkerHasClaimedMeanwhile_LeavesItOut()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        await using SqliteConnection connection = TestDatabase.Open();
+        await using HookwrightDbContext context = await TestDatabase.CreateSchemaAsync(connection, token);
+        (Delivery delivery, ClaimedDelivery _) = await SeedClaimedAsync(context);
+
+        await context.Set<Delivery>().ExecuteUpdateAsync(
+            setters => setters.SetProperty(taken => taken.LeaseOwner, "web-02:4242:d4e5f6"), token);
+
+        (await new TestLeaseStore(context).ProjectAsync([delivery.Id], Now, token)).ShouldBeEmpty();
+    }
+
     private static async Task<(Delivery delivery, ClaimedDelivery Claimed)> SeedClaimedAsync(HookwrightDbContext context)
     {
         Subscriber subscriber = Subscriber.Create("test_org", null, Now);
@@ -144,7 +178,7 @@ public sealed class EfDeliveryLeaseStoreTests
             subscriber.Id, new Uri("https://example.com/"), null, Now);
         WebhookEvent published = WebhookEvent.Create(subscriber.Id, "order.created", "{}", Now);
         Delivery delivery = Delivery.Create(published.Id, endpoint.Id, null, Now);
-        delivery.Claim("web-01:4242:a1b2c3", Now.AddSeconds(60), Now);
+        delivery.Claim(Worker, Now.AddSeconds(60), Now);
 
         context.AddRange(subscriber, endpoint, published, delivery);
         context.Add(EndpointSecret.Create(endpoint.Id, "protected-key", SignatureAlgorithm.HmacSha256, Now));
