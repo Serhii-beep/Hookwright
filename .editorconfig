@@ -448,6 +448,12 @@ dotnet_diagnostic.CA5394.severity = none
 [src/Hookwright.Extensions.Hosting/Dispatch/CompletionWriter.cs]
 dotnet_diagnostic.CA1031.severity = none
 
+# CA2100: Review SQL queries for security vulnerabilities.
+# The statement is the one EF Core built, with a constant put in front of it. Nothing a
+# caller supplies is added to it there.
+[src/Hookwright.SqlServer/RowCountInterceptor.cs]
+dotnet_diagnostic.CA2100.severity = none
+
 #CA1034: Do not nest publicly visible types.
 # RetryDecision is a closed hierarchy - the base constructor is
 # private, and nesting is what makes it closed, since a non-nested type

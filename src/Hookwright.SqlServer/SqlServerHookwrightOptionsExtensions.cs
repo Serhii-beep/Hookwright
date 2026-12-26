@@ -58,6 +58,7 @@ public static class SqlServerHookwrightOptionsExtensions
                 sqlServer.ExecutionStrategy(static dependencies => new LostConnectionRetryingStrategy(dependencies));
                 configure?.Invoke(sqlServer);
             })
+            .AddInterceptors(new RowCountInterceptor())
             .Options;
     }
 }
